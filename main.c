@@ -1556,6 +1556,56 @@ static bool local_button_hit(int display_x,
            fb_y >= y && fb_y < y + height;
 }
 
+static bool local_pointer_hit(int pointer_x,
+                              int pointer_y,
+                              int x,
+                              int y,
+                              int width,
+                              int height)
+{
+    return pointer_x >= x && pointer_x < x + width &&
+           pointer_y >= y && pointer_y < y + height;
+}
+
+static int profile_index_at_pointer(int pointer_y,
+                                    int selected_profile,
+                                    int profile_count)
+{
+    int first_profile = selected_profile - 1;
+
+    if (profile_count <= 0) {
+        return -1;
+    }
+    if (first_profile < 0) {
+        first_profile = 0;
+    }
+    if (first_profile + 3 > profile_count) {
+        first_profile = profile_count - 3;
+    }
+    if (first_profile < 0) {
+        first_profile = 0;
+    }
+
+    for (int i = 0; i < 3 && first_profile + i < profile_count; ++i) {
+        int row_y = 208 + i * 24;
+        if (pointer_y >= row_y - 2 && pointer_y < row_y + 20) {
+            return first_profile + i;
+        }
+    }
+    return -1;
+}
+
+static int edit_field_at_pointer(int pointer_y)
+{
+    for (int i = 0; i < XBRDP_EDIT_FIELD_COUNT; ++i) {
+        int row_y = 208 + i * 24;
+        if (pointer_y >= row_y - 2 && pointer_y < row_y + 20) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static bool handle_menu_event(const SDL_Event *e,
                               XbRdpAppState *app_state,
                               bool *connect_requested,
@@ -3727,6 +3777,12 @@ int main(void)
             bool usb_delete = XbRdpUsbInput_TakeMenuDelete(&usb_input);
             bool usb_backspace = XbRdpUsbInput_TakeMenuBackspace(&usb_input);
             bool usb_tab = XbRdpUsbInput_TakeMenuTab(&usb_input);
+            int usb_mouse_x = 0;
+            int usb_mouse_y = 0;
+            bool usb_left_click =
+                XbRdpUsbInput_TakeMenuMouseLeft(&usb_input, &usb_mouse_x, &usb_mouse_y);
+            bool usb_right_click =
+                XbRdpUsbInput_TakeMenuMouseRight(&usb_input, &usb_mouse_x, &usb_mouse_y);
             char usb_text[XBRDP_USB_TEXT_MAX];
             XbRdpUsbInput_TakeMenuText(&usb_input, usb_text, sizeof(usb_text));
             if (app_state != XBRDP_APP_SESSION) {
@@ -3756,6 +3812,21 @@ int main(void)
                         profile_editor_append_text(&profile_editor, usb_text);
                         last_planning_tick = 0;
                     }
+                    if (usb_left_click) {
+                        int field = edit_field_at_pointer(usb_mouse_y);
+                        if (field >= 0) {
+                            profile_editor.field = field;
+                        } else if (local_pointer_hit(usb_mouse_x, usb_mouse_y, 72, 400, 148, 24)) {
+                            save_requested = true;
+                        } else if (local_pointer_hit(usb_mouse_x, usb_mouse_y, 232, 400, 148, 24)) {
+                            cancel_edit_requested = true;
+                        }
+                        last_planning_tick = 0;
+                    }
+                    if (usb_right_click) {
+                        cancel_edit_requested = true;
+                        last_planning_tick = 0;
+                    }
                 } else {
                     menu_move_delta += usb_move;
                     edit_requested = edit_requested || usb_edit;
@@ -3767,6 +3838,35 @@ int main(void)
                         connect_requested = true;
                     }
                     if (usb_back && app_state == XBRDP_APP_DISCONNECTED) {
+                        app_state = XBRDP_APP_PROFILE_MENU;
+                        last_planning_tick = 0;
+                    }
+                    if (usb_left_click &&
+                        (app_state == XBRDP_APP_PROFILE_MENU ||
+                         app_state == XBRDP_APP_DISCONNECTED)) {
+                        if (app_state == XBRDP_APP_PROFILE_MENU) {
+                            int clicked_profile =
+                                profile_index_at_pointer(usb_mouse_y,
+                                                         selected_profile,
+                                                         profile_count);
+                            if (clicked_profile >= 0) {
+                                selected_profile = clicked_profile;
+                                last_planning_tick = 0;
+                            }
+                        }
+                        if (local_pointer_hit(usb_mouse_x, usb_mouse_y, 72, 400, 148, 24)) {
+                            connect_requested = true;
+                        } else if (app_state == XBRDP_APP_PROFILE_MENU &&
+                                   local_pointer_hit(usb_mouse_x,
+                                                     usb_mouse_y,
+                                                     232,
+                                                     400,
+                                                     148,
+                                                     24)) {
+                            edit_requested = true;
+                        }
+                    }
+                    if (usb_right_click && app_state == XBRDP_APP_DISCONNECTED) {
                         app_state = XBRDP_APP_PROFILE_MENU;
                         last_planning_tick = 0;
                     }

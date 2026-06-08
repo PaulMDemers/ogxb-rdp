@@ -535,26 +535,39 @@ static void process_mouse_report(XbRdpUsbInputSlot *slot,
     if (dx != 0 || dy != 0) {
         *pointer_x = clamp_int(*pointer_x + dx, 0, XBRDP_DESKTOP_WIDTH - 1);
         *pointer_y = clamp_int(*pointer_y + dy, 0, XBRDP_DESKTOP_HEIGHT - 1);
-        send_pointer_event(slot->owner,
-                           session,
-                           tls_mcs,
-                           XBRDP_POINTER_FLAG_MOVE,
-                           *pointer_x,
-                           *pointer_y);
+        if (session != 0) {
+            send_pointer_event(slot->owner,
+                               session,
+                               tls_mcs,
+                               XBRDP_POINTER_FLAG_MOVE,
+                               *pointer_x,
+                               *pointer_y);
+        }
     }
 
     for (int bit = 0; bit < 3; ++bit) {
         uint8_t mask = (uint8_t)(1u << bit);
         if ((buttons & mask) != (slot->previous_buttons & mask)) {
-            uint16_t flags = mouse_button_flag(bit);
-            if ((buttons & mask) != 0) {
-                flags |= XBRDP_POINTER_FLAG_DOWN;
+            bool down = (buttons & mask) != 0;
+            if (session == 0 && down && slot->owner != 0) {
+                slot->owner->menu_mouse_x = *pointer_x;
+                slot->owner->menu_mouse_y = *pointer_y;
+                if (bit == 0) {
+                    slot->owner->menu_mouse_left_requested = true;
+                } else if (bit == 1) {
+                    slot->owner->menu_mouse_right_requested = true;
+                }
+            } else if (session != 0) {
+                uint16_t flags = mouse_button_flag(bit);
+                if (down) {
+                    flags |= XBRDP_POINTER_FLAG_DOWN;
+                }
+                send_pointer_event(slot->owner, session, tls_mcs, flags, *pointer_x, *pointer_y);
             }
-            send_pointer_event(slot->owner, session, tls_mcs, flags, *pointer_x, *pointer_y);
         }
     }
 
-    if (slot->report_len >= 4 && slot->report[3] != 0) {
+    if (session != 0 && slot->report_len >= 4 && slot->report[3] != 0) {
         int wheel = (int)(int8_t)slot->report[3];
         uint16_t rotation = wheel > 0 ? 0x0078u : 0x0188u;
         send_pointer_event(slot->owner,
@@ -933,9 +946,7 @@ void XbRdpUsbInput_Poll(XbRdpUsbInputState *state,
         if (slot->kind == XBRDP_USB_HID_KEYBOARD) {
             process_keyboard_report(slot, session, tls_mcs);
         } else if (slot->kind == XBRDP_USB_HID_MOUSE) {
-            if (session != 0) {
-                process_mouse_report(slot, session, tls_mcs, pointer_x, pointer_y);
-            }
+            process_mouse_report(slot, session, tls_mcs, pointer_x, pointer_y);
         }
     }
 
@@ -1146,6 +1157,46 @@ bool XbRdpUsbInput_TakeMenuTab(XbRdpUsbInputState *state)
     }
     requested = state->menu_tab_requested;
     state->menu_tab_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuMouseLeft(XbRdpUsbInputState *state, int *x, int *y)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_mouse_left_requested;
+    state->menu_mouse_left_requested = false;
+    if (requested) {
+        if (x != 0) {
+            *x = state->menu_mouse_x;
+        }
+        if (y != 0) {
+            *y = state->menu_mouse_y;
+        }
+    }
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuMouseRight(XbRdpUsbInputState *state, int *x, int *y)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_mouse_right_requested;
+    state->menu_mouse_right_requested = false;
+    if (requested) {
+        if (x != 0) {
+            *x = state->menu_mouse_x;
+        }
+        if (y != 0) {
+            *y = state->menu_mouse_y;
+        }
+    }
     return requested;
 }
 

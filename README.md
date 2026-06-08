@@ -141,6 +141,7 @@ dashboard video flags allow those modes.
 Pre-connection menu:
 
 - Up/down arrows or controller D-pad up/down: select a profile
+- USB mouse: move the local pointer, click profile rows and buttons
 - `Enter`, `Space`, controller A, controller Start, or click `Connect`: connect
   to the selected profile
 - `F2`, controller X, or click `Edit`: edit the selected profile
@@ -153,6 +154,7 @@ Pre-connection menu:
 Profile editor:
 
 - Type with a USB keyboard to edit the selected field
+- USB mouse: click fields, `Save`, or `Cancel`
 - Up/down arrows or D-pad up/down: select a field
 - `Enter`, `Tab`, controller A, or controller Start: move to the next field
 - `Backspace`: remove the last character

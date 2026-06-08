@@ -74,6 +74,10 @@ typedef struct XbRdpUsbInputState {
     bool menu_delete_requested;
     bool menu_backspace_requested;
     bool menu_tab_requested;
+    bool menu_mouse_left_requested;
+    bool menu_mouse_right_requested;
+    int menu_mouse_x;
+    int menu_mouse_y;
     char menu_text[XBRDP_USB_TEXT_MAX];
     int menu_text_len;
     int last_error;
@@ -108,6 +112,8 @@ bool XbRdpUsbInput_TakeMenuNew(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuDelete(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuBackspace(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuTab(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuMouseLeft(XbRdpUsbInputState *state, int *x, int *y);
+bool XbRdpUsbInput_TakeMenuMouseRight(XbRdpUsbInputState *state, int *x, int *y);
 int XbRdpUsbInput_TakeMenuText(XbRdpUsbInputState *state, char *dst, int dst_size);
 int XbRdpUsbInput_LastError(const XbRdpUsbInputState *state);
 
