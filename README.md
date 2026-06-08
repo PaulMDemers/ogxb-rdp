@@ -178,6 +178,8 @@ Profile editor:
 - USB mouse: click fields, `Save`, or `Cancel`
 - Up/down arrows or D-pad up/down: select a field
 - `Enter`, `Tab`, controller A, or controller Start: move to the next field
+- `Shift+Tab`: move to the previous field
+- `Home`/`End`: jump to the first/last field
 - `Backspace`: remove the last character
 - `Delete` or controller Black: clear the selected field
 - `F5` or click `Save`: save and return to the profile list
@@ -185,6 +187,9 @@ Profile editor:
 
 Keyboard:
 
+- During a remote session, USB keyboard usages are forwarded as PC set-1
+  scancodes, including modifiers, arrows, navigation keys, function keys,
+  Windows keys, and the menu/application key.
 - `F12`: cycle diagnostic overlay mode
 - `F9`: decrease USB mouse speed
 - `F10`: increase USB mouse speed

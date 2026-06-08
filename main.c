@@ -926,6 +926,14 @@ static void profile_editor_move_field(XbRdpProfileEditor *editor, int delta)
     editor->field = field;
 }
 
+static void profile_editor_set_field(XbRdpProfileEditor *editor, int field)
+{
+    if (editor == NULL) {
+        return;
+    }
+    editor->field = clamp_int(field, 0, XBRDP_EDIT_FIELD_COUNT - 1);
+}
+
 static char *profile_editor_field_text(XbRdpProfileEditor *editor,
                                        size_t *capacity)
 {
@@ -1759,11 +1767,24 @@ static bool handle_editor_event(const SDL_Event *e,
             profile_editor_move_field(editor, -1);
             return true;
         }
+        if (scancode == SDL_SCANCODE_TAB &&
+            (e->key.keysym.mod & KMOD_SHIFT) != 0) {
+            profile_editor_move_field(editor, -1);
+            return true;
+        }
         if (scancode == SDL_SCANCODE_DOWN ||
             scancode == SDL_SCANCODE_TAB ||
             scancode == SDL_SCANCODE_RETURN ||
             scancode == SDL_SCANCODE_KP_ENTER) {
             profile_editor_move_field(editor, 1);
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_HOME) {
+            profile_editor_set_field(editor, 0);
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_END) {
+            profile_editor_set_field(editor, XBRDP_EDIT_FIELD_COUNT - 1);
             return true;
         }
         if (scancode == SDL_SCANCODE_ESCAPE) {
@@ -2387,7 +2408,7 @@ static void fill_planning_texture(SDL_Texture *texture,
                           48, height - 32, "F2/X edit  F3/Y new  Del/Black delete  Enter/A connect", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 32, "Type to edit  Up/Down field  F5 save  Esc/B cancel", 1, 0xFFb7c8bdu);
+                          48, height - 32, "Type edit  Tab/S+Tab field  Home/End jump  F5 save", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_DISCONNECTED) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Enter/A reconnects; Esc/B returns to menu", 1, 0xFFb7c8bdu);
@@ -4085,6 +4106,9 @@ int main(void)
             bool usb_delete = XbRdpUsbInput_TakeMenuDelete(&usb_input);
             bool usb_backspace = XbRdpUsbInput_TakeMenuBackspace(&usb_input);
             bool usb_tab = XbRdpUsbInput_TakeMenuTab(&usb_input);
+            bool usb_reverse_tab = XbRdpUsbInput_TakeMenuReverseTab(&usb_input);
+            bool usb_home = XbRdpUsbInput_TakeMenuHome(&usb_input);
+            bool usb_end = XbRdpUsbInput_TakeMenuEnd(&usb_input);
             int usb_mouse_x = 0;
             int usb_mouse_y = 0;
             bool usb_left_click =
@@ -4101,8 +4125,20 @@ int main(void)
                         profile_editor_move_field(&profile_editor, usb_move);
                         last_planning_tick = 0;
                     }
+                    if (usb_reverse_tab) {
+                        profile_editor_move_field(&profile_editor, -1);
+                        last_planning_tick = 0;
+                    }
                     if (usb_tab || (usb_accept && usb_text[0] == '\0')) {
                         profile_editor_move_field(&profile_editor, 1);
+                        last_planning_tick = 0;
+                    }
+                    if (usb_home) {
+                        profile_editor_set_field(&profile_editor, 0);
+                        last_planning_tick = 0;
+                    }
+                    if (usb_end) {
+                        profile_editor_set_field(&profile_editor, XBRDP_EDIT_FIELD_COUNT - 1);
                         last_planning_tick = 0;
                     }
                     if (usb_back || usb_delete) {

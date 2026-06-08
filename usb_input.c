@@ -26,7 +26,9 @@ enum {
     XBRDP_USB_USAGE_BACKSPACE = 42,
     XBRDP_USB_USAGE_TAB = 43,
     XBRDP_USB_USAGE_SPACE = 44,
+    XBRDP_USB_USAGE_HOME = 74,
     XBRDP_USB_USAGE_DELETE = 76,
+    XBRDP_USB_USAGE_END = 77,
     XBRDP_USB_USAGE_ARROW_DOWN = 81,
     XBRDP_USB_USAGE_ARROW_UP = 82
 };
@@ -397,11 +399,20 @@ static void send_keyboard_usage(XbRdpSession *session,
             } else if (usage == XBRDP_USB_USAGE_BACKSPACE) {
                 state->menu_backspace_requested = true;
             } else if (usage == XBRDP_USB_USAGE_TAB) {
-                state->menu_tab_requested = true;
+                if ((modifiers & (XBRDP_USB_MOD_LEFT_SHIFT |
+                                  XBRDP_USB_MOD_RIGHT_SHIFT)) != 0) {
+                    state->menu_reverse_tab_requested = true;
+                } else {
+                    state->menu_tab_requested = true;
+                }
             } else if (usage == XBRDP_USB_USAGE_ARROW_UP) {
                 --state->menu_move_delta;
             } else if (usage == XBRDP_USB_USAGE_ARROW_DOWN) {
                 ++state->menu_move_delta;
+            } else if (usage == XBRDP_USB_USAGE_HOME) {
+                state->menu_home_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_END) {
+                state->menu_end_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F2) {
                 state->menu_edit_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F3) {
@@ -1157,6 +1168,42 @@ bool XbRdpUsbInput_TakeMenuTab(XbRdpUsbInputState *state)
     }
     requested = state->menu_tab_requested;
     state->menu_tab_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuReverseTab(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_reverse_tab_requested;
+    state->menu_reverse_tab_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuHome(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_home_requested;
+    state->menu_home_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuEnd(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_end_requested;
+    state->menu_end_requested = false;
     return requested;
 }
 
