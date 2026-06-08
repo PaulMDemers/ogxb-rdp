@@ -2182,6 +2182,16 @@ static void fill_planning_texture(SDL_Texture *texture,
                           48, height - 32, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
     }
 
+    if (width == XBRDP_FB_WIDTH && height == XBRDP_FB_HEIGHT) {
+        for (int y = 0; y < height; ++y) {
+            const uint32_t *src = (const uint32_t *)((const char *)pixels + y * pitch);
+            uint32_t *dst = rdp_framebuffer + y * XBRDP_FB_WIDTH;
+            for (int x = 0; x < width; ++x) {
+                dst[x] = src[x] & 0x00ffffffu;
+            }
+        }
+    }
+
     SDL_UnlockTexture(texture);
 }
 
@@ -2957,6 +2967,86 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
     return true;
 }
 
+static bool direct_present_local_ui(bool full_present,
+                                    bool pointer_changed,
+                                    int pointer_x,
+                                    int pointer_y,
+                                    XbRdpDirectCursorState *cursor_state,
+                                    int *video_rect_count)
+{
+    VIDEO_MODE vm = XVideoGetMode();
+    uint32_t *dst_fb;
+    XbRdpDirtyRectList compose_rects;
+    XbRdpDirtyRectList video_rects;
+    XbRdpDirtyRect old_cursor_rect;
+    XbRdpDirtyRect new_cursor_rect;
+
+    if (video_rect_count != NULL) {
+        *video_rect_count = 0;
+    }
+    if (!direct_present_supported()) {
+        return false;
+    }
+
+    dst_fb = (uint32_t *)XVideoGetFB();
+    if (dst_fb == NULL) {
+        return false;
+    }
+
+    dirty_rect_list_reset(&compose_rects);
+    dirty_rect_list_reset(&video_rects);
+    dirty_rect_reset(&old_cursor_rect);
+    dirty_rect_reset(&new_cursor_rect);
+
+    if (full_present) {
+        dirty_rect_list_add_bounds(&compose_rects,
+                                   0,
+                                   0,
+                                   XBRDP_FB_WIDTH - 1,
+                                   XBRDP_FB_HEIGHT - 1);
+        dirty_rect_list_add_bounds(&video_rects,
+                                   0,
+                                   0,
+                                   XBRDP_FB_WIDTH - 1,
+                                   XBRDP_FB_HEIGHT - 1);
+    }
+
+    direct_get_cursor_bounds(NULL, pointer_x, pointer_y, &new_cursor_rect);
+    if (cursor_state != NULL && cursor_state->valid && pointer_changed) {
+        dirty_rect_add_bounds(&old_cursor_rect,
+                              cursor_state->left,
+                              cursor_state->top,
+                              cursor_state->right,
+                              cursor_state->bottom);
+        dirty_rect_list_add_rect(&compose_rects, &old_cursor_rect);
+        dirty_rect_list_add_rect(&video_rects, &old_cursor_rect);
+    }
+    if (full_present || pointer_changed) {
+        dirty_rect_list_add_rect(&compose_rects, &new_cursor_rect);
+        dirty_rect_list_add_rect(&video_rects, &new_cursor_rect);
+    }
+
+    if (video_rects.count <= 0) {
+        return true;
+    }
+
+    direct_copy_remote_rect_list_to_shadow(&compose_rects);
+    if (cursor_state != NULL) {
+        cursor_state->valid = false;
+    }
+    direct_draw_local_cursor(direct_framebuffer,
+                             XBRDP_FB_WIDTH,
+                             pointer_x,
+                             pointer_y,
+                             cursor_state);
+    direct_copy_shadow_rect_list_to_video(dst_fb, vm.width, &video_rects);
+    XVideoFlushFB();
+    if (video_rect_count != NULL) {
+        *video_rect_count = video_rects.count;
+    }
+    return true;
+}
+
 static void draw_status_overlay(XbRdpOverlayTarget *target,
                                 const XbRdpProbeResult *probe,
                                 const XbRdpTlsMcsResult *tls_mcs,
@@ -3713,6 +3803,7 @@ int main(void)
         bool overlay_changed = false;
         bool should_render = false;
         bool direct_candidate = false;
+        bool local_direct_candidate = false;
         bool connect_requested = false;
         bool save_requested = false;
         bool reload_requested = false;
@@ -4059,6 +4150,7 @@ int main(void)
         }
         perf_stats_sample(&perf_stats, &tls_mcs, tick);
         direct_candidate = framebuffer_has_remote && direct_present_supported();
+        local_direct_candidate = !framebuffer_has_remote && direct_present_supported();
 
         if (framebuffer_has_remote && framebuffer_dirty) {
             if (direct_candidate) {
@@ -4111,6 +4203,34 @@ int main(void)
                               overlay_needs_render(&overlay_cache, render_overlay_mode, tick);
         }
         should_render = texture_changed || pointer_changed || overlay_changed;
+
+        if (local_direct_candidate &&
+            (texture_changed || pointer_changed) &&
+            !overlay_changed &&
+            last_planning_tick != 0) {
+            int local_video_rect_count = 0;
+            unsigned int direct_start = SDL_GetTicks();
+            perf_stats_note_direct_attempt(&perf_stats);
+            if (direct_present_local_ui(texture_changed,
+                                        pointer_changed,
+                                        pointer_x,
+                                        pointer_y,
+                                        &direct_cursor,
+                                        &local_video_rect_count)) {
+                unsigned int direct_elapsed = SDL_GetTicks() - direct_start;
+                perf_stats_note_render(&perf_stats, direct_elapsed, 0, direct_elapsed);
+                perf_stats_note_direct_present(&perf_stats,
+                                               direct_elapsed,
+                                               local_video_rect_count);
+                last_render_pointer_x = pointer_x;
+                last_render_pointer_y = pointer_y;
+                last_render_pointer_update_count = tls_mcs.pointer_update_count;
+                last_render_overlay_mode = render_overlay_mode;
+                continue;
+            }
+            perf_stats_note_direct_fail(&perf_stats, 10);
+            direct_cursor.valid = false;
+        }
 
         if (!should_render) {
             perf_stats_note_render_skip(&perf_stats);
