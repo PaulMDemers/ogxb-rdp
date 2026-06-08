@@ -11,6 +11,7 @@
 enum {
     XBRDP_HID_MAX_DEVICES = 8,
     XBRDP_HID_REPORT_MAX = 16,
+    XBRDP_USB_TEXT_MAX = 32,
     XBRDP_XID_MAX_CONTROLLERS = 4,
     XBRDP_XID_REPORT_MAX = 32
 };
@@ -68,6 +69,13 @@ typedef struct XbRdpUsbInputState {
     int menu_move_delta;
     bool menu_save_requested;
     bool menu_reload_requested;
+    bool menu_edit_requested;
+    bool menu_new_requested;
+    bool menu_delete_requested;
+    bool menu_backspace_requested;
+    bool menu_tab_requested;
+    char menu_text[XBRDP_USB_TEXT_MAX];
+    int menu_text_len;
     int last_error;
 } XbRdpUsbInputState;
 
@@ -95,6 +103,12 @@ bool XbRdpUsbInput_TakeMenuBack(XbRdpUsbInputState *state);
 int XbRdpUsbInput_TakeMenuMove(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuSave(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuReload(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuEdit(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuNew(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuDelete(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuBackspace(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuTab(XbRdpUsbInputState *state);
+int XbRdpUsbInput_TakeMenuText(XbRdpUsbInputState *state, char *dst, int dst_size);
 int XbRdpUsbInput_LastError(const XbRdpUsbInputState *state);
 
 #endif

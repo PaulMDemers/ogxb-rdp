@@ -32,7 +32,7 @@ Not implemented yet:
 - NLA/CredSSP authentication
 - Clipboard, audio, drive, printer, gateway, or dynamic virtual channels
 - Modern codecs such as RemoteFX, AVC/H.264, or RDPGFX
-- Runtime profile editing and full settings UI
+- Full settings UI beyond connection profiles
 
 The recommended target server configuration for now is a trusted LAN machine
 with RDP TLS enabled and NLA disabled.
@@ -86,8 +86,8 @@ password=change-me
 protocols=0x00000001
 ```
 
-Multiple `[profile]` blocks are supported. Runtime editing is planned, but for
-now profiles can be edited manually in the file and reloaded from the menu.
+Multiple `[profile]` blocks are supported. Profiles can also be created, edited,
+deleted, saved, and reloaded from the pre-connection menu.
 
 ## Build
 
@@ -143,9 +143,22 @@ Pre-connection menu:
 - Up/down arrows or controller D-pad up/down: select a profile
 - `Enter`, `Space`, controller A, controller Start, or click `Connect`: connect
   to the selected profile
+- `F2`, controller X, or click `Edit`: edit the selected profile
+- `F3` or controller Y: create a new profile
+- `Delete` or controller Black: delete the selected profile
 - `F5`: save the current loaded profile list to `E:\xbrdp_profiles.ini`
 - `F6`: reload profiles from disk
 - `Esc` or controller B: return from a disconnected state to the profile menu
+
+Profile editor:
+
+- Type with a USB keyboard to edit the selected field
+- Up/down arrows or D-pad up/down: select a field
+- `Enter`, `Tab`, controller A, or controller Start: move to the next field
+- `Backspace`: remove the last character
+- `Delete` or controller Black: clear the selected field
+- `F5` or click `Save`: save and return to the profile list
+- `Esc`, controller B, or click `Cancel`: discard edits
 
 Keyboard:
 

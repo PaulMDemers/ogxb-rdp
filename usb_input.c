@@ -15,15 +15,27 @@ enum {
     XBRDP_HID_BOOT_PROTOCOL = 0,
     XBRDP_USB_USAGE_F5 = 62,
     XBRDP_USB_USAGE_F6 = 63,
+    XBRDP_USB_USAGE_F2 = 59,
+    XBRDP_USB_USAGE_F3 = 60,
     XBRDP_USB_USAGE_F9 = 66,
     XBRDP_USB_USAGE_F10 = 67,
     XBRDP_USB_USAGE_F11 = 68,
     XBRDP_USB_USAGE_F12 = 69,
     XBRDP_USB_USAGE_ENTER = 40,
     XBRDP_USB_USAGE_ESCAPE = 41,
+    XBRDP_USB_USAGE_BACKSPACE = 42,
+    XBRDP_USB_USAGE_TAB = 43,
     XBRDP_USB_USAGE_SPACE = 44,
+    XBRDP_USB_USAGE_DELETE = 76,
     XBRDP_USB_USAGE_ARROW_DOWN = 81,
     XBRDP_USB_USAGE_ARROW_UP = 82
+};
+
+enum {
+    XBRDP_USB_MOD_LEFT_CTRL = 0x01,
+    XBRDP_USB_MOD_LEFT_SHIFT = 0x02,
+    XBRDP_USB_MOD_RIGHT_CTRL = 0x10,
+    XBRDP_USB_MOD_RIGHT_SHIFT = 0x20
 };
 
 enum {
@@ -287,10 +299,72 @@ static bool key_in_report(const uint8_t *report, uint8_t usage)
     return false;
 }
 
+static void queue_menu_text(XbRdpUsbInputState *state, char ch)
+{
+    if (state == 0 || ch == '\0') {
+        return;
+    }
+    if (state->menu_text_len >= XBRDP_USB_TEXT_MAX - 1) {
+        return;
+    }
+    state->menu_text[state->menu_text_len++] = ch;
+    state->menu_text[state->menu_text_len] = '\0';
+}
+
+static char usage_to_ascii(uint16_t usage, uint8_t modifiers)
+{
+    bool shift = (modifiers & (XBRDP_USB_MOD_LEFT_SHIFT |
+                               XBRDP_USB_MOD_RIGHT_SHIFT)) != 0;
+
+    if (usage >= 4 && usage <= 29) {
+        char ch = (char)('a' + (usage - 4));
+        return shift ? (char)(ch - 'a' + 'A') : ch;
+    }
+
+    if (usage >= 30 && usage <= 38) {
+        static const char normal[] = "123456789";
+        static const char shifted[] = "!@#$%^&*(";
+        return shift ? shifted[usage - 30] : normal[usage - 30];
+    }
+    if (usage == 39) {
+        return shift ? ')' : '0';
+    }
+
+    switch (usage) {
+        case XBRDP_USB_USAGE_SPACE:
+            return ' ';
+        case 45:
+            return shift ? '_' : '-';
+        case 46:
+            return shift ? '+' : '=';
+        case 47:
+            return shift ? '{' : '[';
+        case 48:
+            return shift ? '}' : ']';
+        case 49:
+            return shift ? '|' : '\\';
+        case 51:
+            return shift ? ':' : ';';
+        case 52:
+            return shift ? '"' : '\'';
+        case 53:
+            return shift ? '~' : '`';
+        case 54:
+            return shift ? '<' : ',';
+        case 55:
+            return shift ? '>' : '.';
+        case 56:
+            return shift ? '?' : '/';
+        default:
+            return '\0';
+    }
+}
+
 static void send_keyboard_usage(XbRdpSession *session,
                                 XbRdpTlsMcsResult *tls_mcs,
                                 XbRdpUsbInputState *state,
                                 uint16_t usage,
+                                uint8_t modifiers,
                                 bool down)
 {
     uint16_t key_code = 0;
@@ -314,18 +388,30 @@ static void send_keyboard_usage(XbRdpSession *session,
 
     if (session == 0) {
         if (state != 0 && down) {
+            char text = usage_to_ascii(usage, modifiers);
+            queue_menu_text(state, text);
             if (usage == XBRDP_USB_USAGE_ENTER || usage == XBRDP_USB_USAGE_SPACE) {
                 state->menu_accept_requested = true;
             } else if (usage == XBRDP_USB_USAGE_ESCAPE) {
                 state->menu_back_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_BACKSPACE) {
+                state->menu_backspace_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_TAB) {
+                state->menu_tab_requested = true;
             } else if (usage == XBRDP_USB_USAGE_ARROW_UP) {
                 --state->menu_move_delta;
             } else if (usage == XBRDP_USB_USAGE_ARROW_DOWN) {
                 ++state->menu_move_delta;
+            } else if (usage == XBRDP_USB_USAGE_F2) {
+                state->menu_edit_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_F3) {
+                state->menu_new_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F5) {
                 state->menu_save_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F6) {
                 state->menu_reload_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_DELETE) {
+                state->menu_delete_requested = true;
             }
         }
         return;
@@ -360,21 +446,31 @@ static void process_keyboard_report(XbRdpUsbInputSlot *slot,
         bool is_down = (report[0] & mask) != 0;
 
         if (was_down != is_down) {
-            send_keyboard_usage(session, tls_mcs, slot->owner, (uint16_t)(224 + bit), is_down);
+            send_keyboard_usage(session,
+                                tls_mcs,
+                                slot->owner,
+                                (uint16_t)(224 + bit),
+                                report[0],
+                                is_down);
         }
     }
 
     for (int i = 2; i < 8; ++i) {
         uint8_t usage = report[i];
         if (usage >= 4 && !key_in_report(slot->previous_keyboard, usage)) {
-            send_keyboard_usage(session, tls_mcs, slot->owner, usage, true);
+            send_keyboard_usage(session, tls_mcs, slot->owner, usage, report[0], true);
         }
     }
 
     for (int i = 2; i < 8; ++i) {
         uint8_t usage = slot->previous_keyboard[i];
         if (usage >= 4 && !key_in_report(report, usage)) {
-            send_keyboard_usage(session, tls_mcs, slot->owner, usage, false);
+            send_keyboard_usage(session,
+                                tls_mcs,
+                                slot->owner,
+                                usage,
+                                slot->previous_keyboard[0],
+                                false);
         }
     }
 
@@ -579,7 +675,8 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
         slot->owner != 0) {
         slot->owner->overlay_toggle_requested = true;
     }
-    if ((changed & XBRDP_XID_BUTTON_Y) != 0 &&
+    if (session != 0 &&
+        (changed & XBRDP_XID_BUTTON_Y) != 0 &&
         (buttons & XBRDP_XID_BUTTON_Y) != 0) {
         cycle_controller_speed(slot->owner);
     }
@@ -600,6 +697,18 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
         if ((changed & XBRDP_XID_BUTTON_DPAD_DOWN) != 0 &&
             (buttons & XBRDP_XID_BUTTON_DPAD_DOWN) != 0) {
             ++slot->owner->menu_move_delta;
+        }
+        if ((changed & XBRDP_XID_BUTTON_X) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_X) != 0) {
+            slot->owner->menu_edit_requested = true;
+        }
+        if ((changed & XBRDP_XID_BUTTON_Y) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_Y) != 0) {
+            slot->owner->menu_new_requested = true;
+        }
+        if ((changed & XBRDP_XID_BUTTON_BLACK) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_BLACK) != 0) {
+            slot->owner->menu_delete_requested = true;
         }
     }
 
@@ -978,6 +1087,86 @@ bool XbRdpUsbInput_TakeMenuReload(XbRdpUsbInputState *state)
     requested = state->menu_reload_requested;
     state->menu_reload_requested = false;
     return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuEdit(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_edit_requested;
+    state->menu_edit_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuNew(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_new_requested;
+    state->menu_new_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuDelete(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_delete_requested;
+    state->menu_delete_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuBackspace(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_backspace_requested;
+    state->menu_backspace_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuTab(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_tab_requested;
+    state->menu_tab_requested = false;
+    return requested;
+}
+
+int XbRdpUsbInput_TakeMenuText(XbRdpUsbInputState *state, char *dst, int dst_size)
+{
+    int count;
+
+    if (state == 0 || dst == 0 || dst_size <= 0) {
+        return 0;
+    }
+    count = state->menu_text_len;
+    if (count >= dst_size) {
+        count = dst_size - 1;
+    }
+    if (count > 0) {
+        memcpy(dst, state->menu_text, (size_t)count);
+    }
+    dst[count] = '\0';
+    state->menu_text_len = 0;
+    state->menu_text[0] = '\0';
+    return count;
 }
 
 int XbRdpUsbInput_LastError(const XbRdpUsbInputState *state)

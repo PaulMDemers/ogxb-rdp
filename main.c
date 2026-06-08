@@ -45,6 +45,7 @@ typedef enum XbRdpOverlayMode {
 
 typedef enum XbRdpAppState {
     XBRDP_APP_PROFILE_MENU = 0,
+    XBRDP_APP_PROFILE_EDIT,
     XBRDP_APP_CONNECTING,
     XBRDP_APP_SESSION,
     XBRDP_APP_DISCONNECTED
@@ -59,6 +60,24 @@ typedef struct XbRdpConnectionProfile {
     char password[64];
     uint32_t negotiation_protocols;
 } XbRdpConnectionProfile;
+
+typedef enum XbRdpProfileEditField {
+    XBRDP_EDIT_NAME = 0,
+    XBRDP_EDIT_HOST,
+    XBRDP_EDIT_PORT,
+    XBRDP_EDIT_DOMAIN,
+    XBRDP_EDIT_USERNAME,
+    XBRDP_EDIT_PASSWORD,
+    XBRDP_EDIT_PROTOCOLS,
+    XBRDP_EDIT_FIELD_COUNT
+} XbRdpProfileEditField;
+
+typedef struct XbRdpProfileEditor {
+    XbRdpConnectionProfile draft;
+    int source_index;
+    int field;
+    bool creating;
+} XbRdpProfileEditor;
 
 typedef struct XbRdpPerfStats {
     unsigned int sample_tick;
@@ -812,11 +831,348 @@ static void profile_move_selection(int *selected_profile,
     *selected_profile = selected;
 }
 
+static const char *profile_edit_field_name(int field)
+{
+    switch (field) {
+        case XBRDP_EDIT_NAME:
+            return "Name";
+        case XBRDP_EDIT_HOST:
+            return "Host";
+        case XBRDP_EDIT_PORT:
+            return "Port";
+        case XBRDP_EDIT_DOMAIN:
+            return "Domain";
+        case XBRDP_EDIT_USERNAME:
+            return "Username";
+        case XBRDP_EDIT_PASSWORD:
+            return "Password";
+        case XBRDP_EDIT_PROTOCOLS:
+            return "Protocols";
+        default:
+            return "Field";
+    }
+}
+
+static void profile_editor_begin(XbRdpProfileEditor *editor,
+                                 const XbRdpConnectionProfile *profile,
+                                 int source_index,
+                                 bool creating)
+{
+    if (editor == NULL) {
+        return;
+    }
+
+    memset(editor, 0, sizeof(*editor));
+    if (profile != NULL) {
+        editor->draft = *profile;
+    } else {
+        profile_init_blank(&editor->draft, "New Profile");
+        profile_copy_text(editor->draft.host, sizeof(editor->draft.host), XBRDP_SERVER_HOST);
+        profile_copy_text(editor->draft.username,
+                          sizeof(editor->draft.username),
+                          XBRDP_USERNAME);
+        profile_copy_text(editor->draft.domain, sizeof(editor->draft.domain), XBRDP_DOMAIN);
+        profile_copy_text(editor->draft.password,
+                          sizeof(editor->draft.password),
+                          XBRDP_PASSWORD);
+    }
+    editor->source_index = source_index;
+    editor->field = creating ? XBRDP_EDIT_NAME : XBRDP_EDIT_HOST;
+    editor->creating = creating;
+}
+
+static void profile_editor_move_field(XbRdpProfileEditor *editor, int delta)
+{
+    int field;
+
+    if (editor == NULL || delta == 0) {
+        return;
+    }
+
+    field = editor->field + delta;
+    while (field < 0) {
+        field += XBRDP_EDIT_FIELD_COUNT;
+    }
+    while (field >= XBRDP_EDIT_FIELD_COUNT) {
+        field -= XBRDP_EDIT_FIELD_COUNT;
+    }
+    editor->field = field;
+}
+
+static char *profile_editor_field_text(XbRdpProfileEditor *editor,
+                                       size_t *capacity)
+{
+    if (capacity != NULL) {
+        *capacity = 0;
+    }
+    if (editor == NULL) {
+        return NULL;
+    }
+
+    switch (editor->field) {
+        case XBRDP_EDIT_NAME:
+            if (capacity != NULL) {
+                *capacity = sizeof(editor->draft.name);
+            }
+            return editor->draft.name;
+        case XBRDP_EDIT_HOST:
+            if (capacity != NULL) {
+                *capacity = sizeof(editor->draft.host);
+            }
+            return editor->draft.host;
+        case XBRDP_EDIT_DOMAIN:
+            if (capacity != NULL) {
+                *capacity = sizeof(editor->draft.domain);
+            }
+            return editor->draft.domain;
+        case XBRDP_EDIT_USERNAME:
+            if (capacity != NULL) {
+                *capacity = sizeof(editor->draft.username);
+            }
+            return editor->draft.username;
+        case XBRDP_EDIT_PASSWORD:
+            if (capacity != NULL) {
+                *capacity = sizeof(editor->draft.password);
+            }
+            return editor->draft.password;
+        default:
+            return NULL;
+    }
+}
+
+static void profile_editor_field_value(const XbRdpProfileEditor *editor,
+                                       int field,
+                                       char *dst,
+                                       size_t dst_size)
+{
+    if (dst == NULL || dst_size == 0) {
+        return;
+    }
+
+    dst[0] = '\0';
+    if (editor == NULL) {
+        return;
+    }
+
+    switch (field) {
+        case XBRDP_EDIT_NAME:
+            profile_copy_text(dst, dst_size, editor->draft.name);
+            break;
+        case XBRDP_EDIT_HOST:
+            profile_copy_text(dst, dst_size, editor->draft.host);
+            break;
+        case XBRDP_EDIT_PORT:
+            snprintf(dst, dst_size, "%d", editor->draft.port);
+            break;
+        case XBRDP_EDIT_DOMAIN:
+            profile_copy_text(dst, dst_size, editor->draft.domain);
+            break;
+        case XBRDP_EDIT_USERNAME:
+            profile_copy_text(dst, dst_size, editor->draft.username);
+            break;
+        case XBRDP_EDIT_PASSWORD:
+            if (editor->draft.password[0] == '\0') {
+                profile_copy_text(dst, dst_size, "");
+            } else {
+                size_t count = strlen(editor->draft.password);
+                if (count >= dst_size) {
+                    count = dst_size - 1;
+                }
+                memset(dst, '*', count);
+                dst[count] = '\0';
+            }
+            break;
+        case XBRDP_EDIT_PROTOCOLS:
+            snprintf(dst, dst_size, "0x%08lx",
+                     (unsigned long)editor->draft.negotiation_protocols);
+            break;
+        default:
+            break;
+    }
+}
+
+static void profile_editor_append_text(XbRdpProfileEditor *editor, const char *text)
+{
+    char *field_text;
+    size_t capacity = 0;
+
+    if (editor == NULL || text == NULL || text[0] == '\0') {
+        return;
+    }
+
+    if (editor->field == XBRDP_EDIT_PORT) {
+        int value = editor->draft.port;
+        for (const char *ch = text; *ch != '\0'; ++ch) {
+            if (*ch >= '0' && *ch <= '9') {
+                value = value * 10 + (*ch - '0');
+                if (value > 65535) {
+                    value = 65535;
+                }
+            }
+        }
+        editor->draft.port = value;
+        return;
+    }
+
+    if (editor->field == XBRDP_EDIT_PROTOCOLS) {
+        for (const char *ch = text; *ch != '\0'; ++ch) {
+            if (isxdigit((unsigned char)*ch)) {
+                uint32_t nibble;
+                if (*ch >= '0' && *ch <= '9') {
+                    nibble = (uint32_t)(*ch - '0');
+                } else if (*ch >= 'a' && *ch <= 'f') {
+                    nibble = (uint32_t)(*ch - 'a' + 10);
+                } else {
+                    nibble = (uint32_t)(*ch - 'A' + 10);
+                }
+                editor->draft.negotiation_protocols =
+                    (editor->draft.negotiation_protocols << 4) | nibble;
+            }
+        }
+        return;
+    }
+
+    field_text = profile_editor_field_text(editor, &capacity);
+    if (field_text != NULL && capacity > 0) {
+        size_t len = strlen(field_text);
+        while (*text != '\0' && len + 1 < capacity) {
+            field_text[len++] = *text++;
+        }
+        field_text[len] = '\0';
+    }
+}
+
+static void profile_editor_backspace(XbRdpProfileEditor *editor)
+{
+    char *field_text;
+    size_t capacity = 0;
+
+    if (editor == NULL) {
+        return;
+    }
+
+    if (editor->field == XBRDP_EDIT_PORT) {
+        editor->draft.port /= 10;
+        return;
+    }
+
+    if (editor->field == XBRDP_EDIT_PROTOCOLS) {
+        editor->draft.negotiation_protocols >>= 4;
+        return;
+    }
+
+    field_text = profile_editor_field_text(editor, &capacity);
+    if (field_text != NULL) {
+        size_t len = strlen(field_text);
+        if (len > 0) {
+            field_text[len - 1] = '\0';
+        }
+    }
+}
+
+static void profile_editor_clear_field(XbRdpProfileEditor *editor)
+{
+    char *field_text;
+    size_t capacity = 0;
+
+    if (editor == NULL) {
+        return;
+    }
+
+    if (editor->field == XBRDP_EDIT_PORT) {
+        editor->draft.port = 0;
+        return;
+    }
+    if (editor->field == XBRDP_EDIT_PROTOCOLS) {
+        editor->draft.negotiation_protocols = 0;
+        return;
+    }
+
+    field_text = profile_editor_field_text(editor, &capacity);
+    if (field_text != NULL && capacity > 0) {
+        field_text[0] = '\0';
+    }
+}
+
+static bool profile_editor_commit(XbRdpProfileEditor *editor,
+                                  XbRdpConnectionProfile *profiles,
+                                  int max_profiles,
+                                  int *profile_count,
+                                  int *selected_profile,
+                                  char *message,
+                                  size_t message_size)
+{
+    if (editor == NULL ||
+        profiles == NULL ||
+        profile_count == NULL ||
+        selected_profile == NULL) {
+        return false;
+    }
+
+    if (editor->draft.name[0] == '\0') {
+        profile_copy_text(editor->draft.name, sizeof(editor->draft.name), "Profile");
+    }
+    if (!profile_is_usable(&editor->draft)) {
+        snprintf(message, message_size, "Host and port are required");
+        return false;
+    }
+
+    if (editor->creating || editor->source_index < 0 ||
+        editor->source_index >= *profile_count) {
+        if (*profile_count >= max_profiles) {
+            snprintf(message, message_size, "Profile list is full");
+            return false;
+        }
+        profiles[*profile_count] = editor->draft;
+        *selected_profile = *profile_count;
+        ++(*profile_count);
+    } else {
+        profiles[editor->source_index] = editor->draft;
+        *selected_profile = editor->source_index;
+    }
+    snprintf(message, message_size, "Profile saved");
+    return true;
+}
+
+static bool profile_delete_selected(XbRdpConnectionProfile *profiles,
+                                    int *profile_count,
+                                    int *selected_profile)
+{
+    int index;
+
+    if (profiles == NULL ||
+        profile_count == NULL ||
+        selected_profile == NULL ||
+        *profile_count <= 0) {
+        return false;
+    }
+
+    index = *selected_profile;
+    if (index < 0 || index >= *profile_count) {
+        return false;
+    }
+
+    for (int i = index; i + 1 < *profile_count; ++i) {
+        profiles[i] = profiles[i + 1];
+    }
+    --(*profile_count);
+    if (*profile_count <= 0) {
+        profile_init_default(&profiles[0]);
+        *profile_count = 1;
+        *selected_profile = 0;
+    } else if (*selected_profile >= *profile_count) {
+        *selected_profile = *profile_count - 1;
+    }
+    return true;
+}
+
 static const char *app_state_name(XbRdpAppState state)
 {
     switch (state) {
         case XBRDP_APP_PROFILE_MENU:
             return "menu";
+        case XBRDP_APP_PROFILE_EDIT:
+            return "edit";
         case XBRDP_APP_CONNECTING:
             return "connecting";
         case XBRDP_APP_SESSION:
@@ -1205,14 +1561,20 @@ static bool handle_menu_event(const SDL_Event *e,
                               bool *connect_requested,
                               int *menu_move_delta,
                               bool *save_requested,
-                              bool *reload_requested)
+                              bool *reload_requested,
+                              bool *edit_requested,
+                              bool *new_requested,
+                              bool *delete_requested)
 {
     if (e == NULL ||
         app_state == NULL ||
         connect_requested == NULL ||
         menu_move_delta == NULL ||
         save_requested == NULL ||
-        reload_requested == NULL) {
+        reload_requested == NULL ||
+        edit_requested == NULL ||
+        new_requested == NULL ||
+        delete_requested == NULL) {
         return false;
     }
 
@@ -1235,6 +1597,18 @@ static bool handle_menu_event(const SDL_Event *e,
                 *reload_requested = true;
                 return true;
             }
+            if (scancode == SDL_SCANCODE_F2) {
+                *edit_requested = true;
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_F3) {
+                *new_requested = true;
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_DELETE) {
+                *delete_requested = true;
+                return true;
+            }
         }
         if (scancode == SDL_SCANCODE_RETURN ||
             scancode == SDL_SCANCODE_KP_ENTER ||
@@ -1255,10 +1629,101 @@ static bool handle_menu_event(const SDL_Event *e,
     if (e->type == SDL_MOUSEBUTTONDOWN &&
         e->button.button == SDL_BUTTON_LEFT &&
         (*app_state == XBRDP_APP_PROFILE_MENU ||
-         *app_state == XBRDP_APP_DISCONNECTED) &&
-        local_button_hit(e->button.x, e->button.y, 72, 400, 148, 24)) {
-        *connect_requested = true;
-        return true;
+         *app_state == XBRDP_APP_DISCONNECTED)) {
+        if (local_button_hit(e->button.x, e->button.y, 72, 400, 148, 24)) {
+            *connect_requested = true;
+            return true;
+        }
+        if (*app_state == XBRDP_APP_PROFILE_MENU &&
+            local_button_hit(e->button.x, e->button.y, 232, 400, 148, 24)) {
+            *edit_requested = true;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static char sdl_key_to_text_char(const SDL_Keysym *keysym)
+{
+    SDL_Keycode sym;
+
+    if (keysym == NULL) {
+        return '\0';
+    }
+    if ((keysym->mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) != 0) {
+        return '\0';
+    }
+
+    sym = keysym->sym;
+    if (sym >= 32 && sym <= 126) {
+        return (char)sym;
+    }
+    return '\0';
+}
+
+static bool handle_editor_event(const SDL_Event *e,
+                                XbRdpProfileEditor *editor,
+                                bool *save_requested,
+                                bool *cancel_requested)
+{
+    if (e == NULL ||
+        editor == NULL ||
+        save_requested == NULL ||
+        cancel_requested == NULL) {
+        return false;
+    }
+
+    if (e->type == SDL_KEYDOWN && e->key.repeat == 0) {
+        SDL_Scancode scancode = e->key.keysym.scancode;
+        char text;
+
+        if (scancode == SDL_SCANCODE_UP) {
+            profile_editor_move_field(editor, -1);
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_DOWN ||
+            scancode == SDL_SCANCODE_TAB ||
+            scancode == SDL_SCANCODE_RETURN ||
+            scancode == SDL_SCANCODE_KP_ENTER) {
+            profile_editor_move_field(editor, 1);
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_ESCAPE) {
+            *cancel_requested = true;
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_F5) {
+            *save_requested = true;
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_BACKSPACE) {
+            profile_editor_backspace(editor);
+            return true;
+        }
+        if (scancode == SDL_SCANCODE_DELETE) {
+            profile_editor_clear_field(editor);
+            return true;
+        }
+
+        text = sdl_key_to_text_char(&e->key.keysym);
+        if (text != '\0') {
+            char buffer[2] = { text, '\0' };
+            profile_editor_append_text(editor, buffer);
+            return true;
+        }
+    }
+
+    if (e->type == SDL_MOUSEBUTTONDOWN &&
+        e->button.button == SDL_BUTTON_LEFT) {
+        if (local_button_hit(e->button.x, e->button.y, 72, 400, 148, 24)) {
+            *save_requested = true;
+            return true;
+        }
+        if (local_button_hit(e->button.x, e->button.y, 232, 400, 148, 24)) {
+            *cancel_requested = true;
+            return true;
+        }
     }
 
     return false;
@@ -1415,6 +1880,7 @@ static void fill_planning_texture(SDL_Texture *texture,
                                   const XbRdpConnectionProfile *profiles,
                                   int profile_count,
                                   int selected_profile,
+                                  const XbRdpProfileEditor *editor,
                                   const char *menu_message,
                                   int net_status,
                                   const XbRdpTlsMcsResult *tls_mcs,
@@ -1437,6 +1903,9 @@ static void fill_planning_texture(SDL_Texture *texture,
             selected_profile = 0;
         }
         profile = &profiles[selected_profile];
+    }
+    if (app_state == XBRDP_APP_PROFILE_EDIT && editor != NULL) {
+        profile = &editor->draft;
     }
 
     if (SDL_LockTexture(texture, NULL, &pixels, &pitch) != 0) {
@@ -1463,8 +1932,11 @@ static void fill_planning_texture(SDL_Texture *texture,
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 50, "OGXB RDP", 2, 0xFFf4f7f2u);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      50, 92, app_state == XBRDP_APP_PROFILE_MENU ?
+                      50, 92,
+                      app_state == XBRDP_APP_PROFILE_MENU ?
                           "Select a Remote Desktop profile" :
+                      app_state == XBRDP_APP_PROFILE_EDIT ?
+                          "Edit Remote Desktop profile" :
                           "Original Xbox Remote Desktop",
                       1, 0xFFb7c8bdu);
 
@@ -1523,6 +1995,52 @@ static void fill_planning_texture(SDL_Texture *texture,
             texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                               88, 208, "No profiles found", 1, 0xFFf4f7f2u);
         }
+    } else if (app_state == XBRDP_APP_PROFILE_EDIT && editor != NULL) {
+        char value[96];
+        snprintf(line, sizeof(line), "%s profile",
+                 editor->creating ? "New" : "Edit");
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 184, line, 1, 0xFFf4f7f2u);
+
+        for (int i = 0; i < XBRDP_EDIT_FIELD_COUNT; ++i) {
+            int row_y = 208 + i * 24;
+            uint32_t text_color = 0xFFc7d5ceu;
+            if (i == editor->field) {
+                texture_fill_rect((uint32_t *)pixels,
+                                  pitch_pixels,
+                                  width,
+                                  height,
+                                  72,
+                                  row_y - 2,
+                                  width - 144,
+                                  22,
+                                  0xFF1b2932u);
+                texture_fill_rect((uint32_t *)pixels,
+                                  pitch_pixels,
+                                  width,
+                                  height,
+                                  72,
+                                  row_y - 2,
+                                  4,
+                                  22,
+                                  0xFF84c98au);
+                text_color = 0xFFf4f7f2u;
+            }
+            profile_editor_field_value(editor, i, value, sizeof(value));
+            snprintf(line, sizeof(line), "%c %-10s %s",
+                     i == editor->field ? '>' : ' ',
+                     profile_edit_field_name(i),
+                     value);
+            texture_draw_text((uint32_t *)pixels,
+                              pitch_pixels,
+                              width,
+                              height,
+                              88,
+                              row_y,
+                              line,
+                              1,
+                              text_color);
+        }
     } else {
         snprintf(line, sizeof(line), "State     %s", app_state_name(app_state));
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
@@ -1537,32 +2055,34 @@ static void fill_planning_texture(SDL_Texture *texture,
                           88, 214, line, 1, 0xFFf4f7f2u);
     }
 
-    snprintf(line, sizeof(line), "Server    %s:%d",
-             profile != NULL ? profile->host : XBRDP_SERVER_HOST,
-             profile != NULL ? profile->port : XBRDP_SERVER_PORT);
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 280, line, 1, 0xFFf4f7f2u);
+    if (app_state != XBRDP_APP_PROFILE_EDIT) {
+        snprintf(line, sizeof(line), "Server    %s:%d",
+                 profile != NULL ? profile->host : XBRDP_SERVER_HOST,
+                 profile != NULL ? profile->port : XBRDP_SERVER_PORT);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 280, line, 1, 0xFFf4f7f2u);
 
-    snprintf(line, sizeof(line), "User      %s%s%s",
-             profile != NULL && profile->domain[0] != '\0' ? profile->domain : "",
-             profile != NULL && profile->domain[0] != '\0' ? "\\" : "",
-             profile != NULL ? profile->username : XBRDP_USERNAME);
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 304, line, 1, 0xFFf4f7f2u);
+        snprintf(line, sizeof(line), "User      %s%s%s",
+                 profile != NULL && profile->domain[0] != '\0' ? profile->domain : "",
+                 profile != NULL && profile->domain[0] != '\0' ? "\\" : "",
+                 profile != NULL ? profile->username : XBRDP_USERNAME);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 304, line, 1, 0xFFf4f7f2u);
 
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 328, network_line, 1, 0xFFf4f7f2u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 328, network_line, 1, 0xFFf4f7f2u);
 
-    snprintf(line, sizeof(line), "Session   %s", session_state_name(tls_mcs, tls_attempted));
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 352, line, 1, 0xFFf4f7f2u);
+        snprintf(line, sizeof(line), "Session   %s", session_state_name(tls_mcs, tls_attempted));
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 352, line, 1, 0xFFf4f7f2u);
 
-    snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
-             XbRdpUsbInput_KeyboardCount(usb_input),
-             XbRdpUsbInput_MouseCount(usb_input),
-             XbRdpUsbInput_ControllerCount(usb_input));
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 376, line, 1, 0xFFf4f7f2u);
+        snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
+                 XbRdpUsbInput_KeyboardCount(usb_input),
+                 XbRdpUsbInput_MouseCount(usb_input),
+                 XbRdpUsbInput_ControllerCount(usb_input));
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 376, line, 1, 0xFFf4f7f2u);
+    }
 
     if (app_state == XBRDP_APP_CONNECTING) {
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
@@ -1570,6 +2090,15 @@ static void fill_planning_texture(SDL_Texture *texture,
         progress_x = 72 + (int)((frame * 17u) % (unsigned int)(width - 176));
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                           progress_x, 400, 32, 6, 0xFF84c98au);
+    } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 400, 148, 24, 0xFF294238u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          100, 405, "Save", 1, 0xFFf4f7f2u);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          232, 400, 148, 24, 0xFF202830u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          260, 405, "Cancel", 1, 0xFF82928bu);
     } else {
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 400, 148, 24, 0xFF294238u);
@@ -1578,7 +2107,7 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                           232, 400, 148, 24, 0xFF202830u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          260, 405, "Edit soon", 1, 0xFF82928bu);
+                          284, 405, "Edit", 1, 0xFFf4f7f2u);
     }
 
     if (menu_message != NULL && menu_message[0] != '\0') {
@@ -1588,7 +2117,10 @@ static void fill_planning_texture(SDL_Texture *texture,
 
     if (app_state == XBRDP_APP_PROFILE_MENU) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 32, "Up/Down select  Enter/A connect  F5 save  F6 load", 1, 0xFFb7c8bdu);
+                          48, height - 32, "F2/X edit  F3/Y new  Del/Black delete  Enter/A connect", 1, 0xFFb7c8bdu);
+    } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 32, "Type to edit  Up/Down field  F5 save  Esc/B cancel", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_DISCONNECTED) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Enter/A reconnects; Esc/B returns to menu", 1, 0xFFb7c8bdu);
@@ -1611,6 +2143,7 @@ static void render_local_shell_now(SDL_Renderer *renderer,
                                    const XbRdpConnectionProfile *profiles,
                                    int profile_count,
                                    int selected_profile,
+                                   const XbRdpProfileEditor *editor,
                                    const char *menu_message,
                                    int net_status,
                                    const XbRdpTlsMcsResult *tls_mcs,
@@ -1632,6 +2165,7 @@ static void render_local_shell_now(SDL_Renderer *renderer,
                           profiles,
                           profile_count,
                           selected_profile,
+                          editor,
                           menu_message,
                           net_status,
                           tls_mcs,
@@ -3034,6 +3568,7 @@ int main(void)
     int profile_count = 0;
     int selected_profile = 0;
     char menu_message[96] = "";
+    XbRdpProfileEditor profile_editor;
     XbRdpAppState app_state = XBRDP_APP_PROFILE_MENU;
     bool tls_attempted = false;
     bool framebuffer_has_remote = false;
@@ -3055,6 +3590,7 @@ int main(void)
                        &profile_count,
                        menu_message,
                        sizeof(menu_message));
+    memset(&profile_editor, 0, sizeof(profile_editor));
     select_video_mode();
     debug_flags = 0;
 
@@ -3130,6 +3666,10 @@ int main(void)
         bool connect_requested = false;
         bool save_requested = false;
         bool reload_requested = false;
+        bool edit_requested = false;
+        bool new_requested = false;
+        bool delete_requested = false;
+        bool cancel_edit_requested = false;
         int menu_move_delta = 0;
         XbRdpOverlayMode render_overlay_mode;
         XbRdpDirtyRect upload_rect;
@@ -3146,13 +3686,25 @@ int main(void)
                 }
                 continue;
             }
+            if (app_state == XBRDP_APP_PROFILE_EDIT &&
+                handle_editor_event(&e,
+                                    &profile_editor,
+                                    &save_requested,
+                                    &cancel_edit_requested)) {
+                last_planning_tick = 0;
+                continue;
+            }
             if (app_state != XBRDP_APP_SESSION &&
+                app_state != XBRDP_APP_PROFILE_EDIT &&
                 handle_menu_event(&e,
                                   &app_state,
                                   &connect_requested,
                                   &menu_move_delta,
                                   &save_requested,
-                                  &reload_requested)) {
+                                  &reload_requested,
+                                  &edit_requested,
+                                  &new_requested,
+                                  &delete_requested)) {
                 last_planning_tick = 0;
                 continue;
             }
@@ -3170,24 +3722,115 @@ int main(void)
             int usb_move = XbRdpUsbInput_TakeMenuMove(&usb_input);
             bool usb_save = XbRdpUsbInput_TakeMenuSave(&usb_input);
             bool usb_reload = XbRdpUsbInput_TakeMenuReload(&usb_input);
+            bool usb_edit = XbRdpUsbInput_TakeMenuEdit(&usb_input);
+            bool usb_new = XbRdpUsbInput_TakeMenuNew(&usb_input);
+            bool usb_delete = XbRdpUsbInput_TakeMenuDelete(&usb_input);
+            bool usb_backspace = XbRdpUsbInput_TakeMenuBackspace(&usb_input);
+            bool usb_tab = XbRdpUsbInput_TakeMenuTab(&usb_input);
+            char usb_text[XBRDP_USB_TEXT_MAX];
+            XbRdpUsbInput_TakeMenuText(&usb_input, usb_text, sizeof(usb_text));
             if (app_state != XBRDP_APP_SESSION) {
-                menu_move_delta += usb_move;
                 save_requested = save_requested || usb_save;
                 reload_requested = reload_requested || usb_reload;
-                if (usb_accept &&
-                    (app_state == XBRDP_APP_PROFILE_MENU ||
-                     app_state == XBRDP_APP_DISCONNECTED)) {
-                    connect_requested = true;
-                }
-                if (usb_back && app_state == XBRDP_APP_DISCONNECTED) {
-                    app_state = XBRDP_APP_PROFILE_MENU;
-                    last_planning_tick = 0;
+                if (app_state == XBRDP_APP_PROFILE_EDIT) {
+                    if (usb_move != 0) {
+                        profile_editor_move_field(&profile_editor, usb_move);
+                        last_planning_tick = 0;
+                    }
+                    if (usb_tab || (usb_accept && usb_text[0] == '\0')) {
+                        profile_editor_move_field(&profile_editor, 1);
+                        last_planning_tick = 0;
+                    }
+                    if (usb_back || usb_delete) {
+                        cancel_edit_requested = usb_back ? true : cancel_edit_requested;
+                        if (usb_delete) {
+                            profile_editor_clear_field(&profile_editor);
+                            last_planning_tick = 0;
+                        }
+                    }
+                    if (usb_backspace) {
+                        profile_editor_backspace(&profile_editor);
+                        last_planning_tick = 0;
+                    }
+                    if (usb_text[0] != '\0') {
+                        profile_editor_append_text(&profile_editor, usb_text);
+                        last_planning_tick = 0;
+                    }
+                } else {
+                    menu_move_delta += usb_move;
+                    edit_requested = edit_requested || usb_edit;
+                    new_requested = new_requested || usb_new;
+                    delete_requested = delete_requested || usb_delete;
+                    if (usb_accept &&
+                        (app_state == XBRDP_APP_PROFILE_MENU ||
+                         app_state == XBRDP_APP_DISCONNECTED)) {
+                        connect_requested = true;
+                    }
+                    if (usb_back && app_state == XBRDP_APP_DISCONNECTED) {
+                        app_state = XBRDP_APP_PROFILE_MENU;
+                        last_planning_tick = 0;
+                    }
                 }
             }
         }
 
         if (app_state == XBRDP_APP_PROFILE_MENU && menu_move_delta != 0) {
             profile_move_selection(&selected_profile, profile_count, menu_move_delta);
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && edit_requested && profile_count > 0) {
+            profile_editor_begin(&profile_editor,
+                                 &profiles[selected_profile],
+                                 selected_profile,
+                                 false);
+            app_state = XBRDP_APP_PROFILE_EDIT;
+            snprintf(menu_message, sizeof(menu_message), "Editing profile");
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && new_requested) {
+            profile_editor_begin(&profile_editor, NULL, -1, true);
+            app_state = XBRDP_APP_PROFILE_EDIT;
+            snprintf(menu_message, sizeof(menu_message), "New profile");
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && delete_requested) {
+            if (profile_delete_selected(profiles, &profile_count, &selected_profile)) {
+                if (profile_store_save_path(XBRDP_PROFILE_PATH, profiles, profile_count)) {
+                    snprintf(menu_message, sizeof(menu_message), "Deleted and saved");
+                } else {
+                    snprintf(menu_message, sizeof(menu_message), "Deleted; save failed");
+                }
+            } else {
+                snprintf(menu_message, sizeof(menu_message), "Delete failed");
+            }
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_EDIT && cancel_edit_requested) {
+            app_state = XBRDP_APP_PROFILE_MENU;
+            snprintf(menu_message, sizeof(menu_message), "Edit cancelled");
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_EDIT && save_requested) {
+            if (profile_editor_commit(&profile_editor,
+                                      profiles,
+                                      XBRDP_PROFILE_MAX,
+                                      &profile_count,
+                                      &selected_profile,
+                                      menu_message,
+                                      sizeof(menu_message))) {
+                if (profile_store_save_path(XBRDP_PROFILE_PATH, profiles, profile_count)) {
+                    snprintf(menu_message, sizeof(menu_message), "Profile saved to E:");
+                } else {
+                    snprintf(menu_message, sizeof(menu_message), "Saved; file write failed");
+                }
+                app_state = XBRDP_APP_PROFILE_MENU;
+            }
+            save_requested = false;
             last_planning_tick = 0;
         }
 
@@ -3232,6 +3875,7 @@ int main(void)
                                    profiles,
                                    profile_count,
                                    selected_profile,
+                                   &profile_editor,
                                    menu_message,
                                    net_status,
                                    &tls_mcs,
@@ -3341,6 +3985,7 @@ int main(void)
                                       profiles,
                                       profile_count,
                                       selected_profile,
+                                      &profile_editor,
                                       menu_message,
                                       net_status,
                                       &tls_mcs,
