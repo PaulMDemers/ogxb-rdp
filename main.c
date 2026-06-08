@@ -19,7 +19,8 @@ extern struct netif *g_pnetif;
 
 enum {
     XBRDP_FB_WIDTH = XBRDP_DESKTOP_WIDTH,
-    XBRDP_FB_HEIGHT = XBRDP_DESKTOP_HEIGHT
+    XBRDP_FB_HEIGHT = XBRDP_DESKTOP_HEIGHT,
+    XBRDP_DIRTY_RECT_LIST_MAX = 128
 };
 
 typedef enum XbRdpOverlayMode {
@@ -68,9 +69,11 @@ typedef struct XbRdpPerfStats {
     unsigned long direct_present_attempt_count;
     unsigned long direct_present_fail_count;
     unsigned long direct_present_idle_skip_count;
+    unsigned long direct_video_rect_total;
     unsigned long last_render_frame_count;
     unsigned long last_render_skip_count;
     unsigned long last_direct_present_count;
+    unsigned long last_direct_video_rect_total;
     int last_upload_width;
     int last_upload_height;
     int last_upload_full;
@@ -83,6 +86,7 @@ typedef struct XbRdpPerfStats {
     int last_present_ms;
     int last_direct_present_ms;
     int last_direct_present_fail_reason;
+    int last_direct_video_rect_count;
     int read_ms_per_sec;
     int pdu_ms_per_sec;
     int decode_ms_per_sec;
@@ -93,6 +97,7 @@ typedef struct XbRdpPerfStats {
     int render_per_sec;
     int render_skip_per_sec;
     int direct_present_per_sec;
+    int direct_video_rect_per_sec;
     int current_read_budget_ms;
 } XbRdpPerfStats;
 
@@ -123,6 +128,12 @@ typedef struct XbRdpDirtyRect {
     int right;
     int bottom;
 } XbRdpDirtyRect;
+
+typedef struct XbRdpDirtyRectList {
+    XbRdpDirtyRect rects[XBRDP_DIRTY_RECT_LIST_MAX];
+    int count;
+    XbRdpDirtyRect bounds;
+} XbRdpDirtyRectList;
 
 typedef struct XbRdpDirectCursorState {
     bool valid;
@@ -260,6 +271,182 @@ static bool dirty_rect_intersects(const XbRdpDirtyRect *a, const XbRdpDirtyRect 
            a->right >= b->left &&
            a->top <= b->bottom &&
            a->bottom >= b->top;
+}
+
+static bool dirty_rect_touches_or_intersects(const XbRdpDirtyRect *a, const XbRdpDirtyRect *b)
+{
+    if (a == NULL || b == NULL || !a->valid || !b->valid) {
+        return false;
+    }
+
+    return a->left <= b->right + 1 &&
+           a->right + 1 >= b->left &&
+           a->top <= b->bottom + 1 &&
+           a->bottom + 1 >= b->top;
+}
+
+static unsigned long dirty_rect_area(const XbRdpDirtyRect *rect)
+{
+    if (rect == NULL || !rect->valid) {
+        return 0;
+    }
+    return (unsigned long)(rect->right - rect->left + 1) *
+           (unsigned long)(rect->bottom - rect->top + 1);
+}
+
+static void dirty_rect_union(XbRdpDirtyRect *dst, const XbRdpDirtyRect *src)
+{
+    if (dst == NULL || src == NULL || !src->valid) {
+        return;
+    }
+
+    dirty_rect_add_bounds(dst, src->left, src->top, src->right, src->bottom);
+}
+
+static void dirty_rect_list_reset(XbRdpDirtyRectList *list)
+{
+    if (list != NULL) {
+        memset(list, 0, sizeof(*list));
+    }
+}
+
+static void dirty_rect_list_rebuild_bounds(XbRdpDirtyRectList *list)
+{
+    if (list == NULL) {
+        return;
+    }
+
+    dirty_rect_reset(&list->bounds);
+    for (int i = 0; i < list->count; ++i) {
+        dirty_rect_union(&list->bounds, &list->rects[i]);
+    }
+}
+
+static void dirty_rect_list_add_rect(XbRdpDirtyRectList *list, const XbRdpDirtyRect *rect)
+{
+    XbRdpDirtyRect clipped;
+    int merged_index = -1;
+
+    if (list == NULL || rect == NULL || !rect->valid) {
+        return;
+    }
+
+    dirty_rect_reset(&clipped);
+    dirty_rect_add_bounds(&clipped, rect->left, rect->top, rect->right, rect->bottom);
+    if (!clipped.valid) {
+        return;
+    }
+
+    if (clipped.left == 0 && clipped.top == 0 &&
+        clipped.right == XBRDP_FB_WIDTH - 1 &&
+        clipped.bottom == XBRDP_FB_HEIGHT - 1) {
+        list->count = 1;
+        list->rects[0] = clipped;
+        list->bounds = clipped;
+        return;
+    }
+
+    for (int i = 0; i < list->count; ++i) {
+        if (dirty_rect_touches_or_intersects(&list->rects[i], &clipped)) {
+            dirty_rect_union(&list->rects[i], &clipped);
+            merged_index = i;
+            break;
+        }
+    }
+
+    if (merged_index >= 0) {
+        XbRdpDirtyRect merged = list->rects[merged_index];
+        int i = 0;
+        while (i < list->count) {
+            if (i != merged_index &&
+                dirty_rect_touches_or_intersects(&merged, &list->rects[i])) {
+                int j;
+
+                dirty_rect_union(&merged, &list->rects[i]);
+                for (j = i; j < list->count - 1; ++j) {
+                    list->rects[j] = list->rects[j + 1];
+                }
+                --list->count;
+                if (i < merged_index) {
+                    --merged_index;
+                }
+                list->rects[merged_index] = merged;
+                i = 0;
+                continue;
+            }
+            ++i;
+        }
+        list->rects[merged_index] = merged;
+        dirty_rect_union(&list->bounds, &merged);
+        return;
+    }
+
+    if (list->count < XBRDP_DIRTY_RECT_LIST_MAX) {
+        list->rects[list->count++] = clipped;
+        dirty_rect_union(&list->bounds, &clipped);
+        return;
+    }
+
+    int best_index = 0;
+    unsigned long best_growth = 0xffffffffu;
+    for (int i = 0; i < list->count; ++i) {
+        XbRdpDirtyRect merged = list->rects[i];
+        unsigned long before = dirty_rect_area(&merged);
+        unsigned long after;
+        dirty_rect_union(&merged, &clipped);
+        after = dirty_rect_area(&merged);
+        if (after - before < best_growth) {
+            best_growth = after - before;
+            best_index = i;
+        }
+    }
+    dirty_rect_union(&list->rects[best_index], &clipped);
+    dirty_rect_list_rebuild_bounds(list);
+}
+
+static void dirty_rect_list_add_bounds(XbRdpDirtyRectList *list,
+                                       int left,
+                                       int top,
+                                       int right,
+                                       int bottom)
+{
+    XbRdpDirtyRect rect;
+
+    dirty_rect_reset(&rect);
+    dirty_rect_add_bounds(&rect, left, top, right, bottom);
+    dirty_rect_list_add_rect(list, &rect);
+}
+
+static void dirty_rect_list_add_pdu(XbRdpDirtyRectList *list, const XbRdpServerPduInfo *info)
+{
+    XbRdpDirtyRect rect;
+
+    if (list == NULL || info == NULL || !info->bitmap_has_dirty_rect) {
+        return;
+    }
+
+    dirty_rect_reset(&rect);
+    rect.valid = true;
+    rect.left = info->bitmap_dirty_left;
+    rect.top = info->bitmap_dirty_top;
+    rect.right = info->bitmap_dirty_right;
+    rect.bottom = info->bitmap_dirty_bottom;
+    dirty_rect_list_add_rect(list, &rect);
+}
+
+static bool dirty_rect_list_intersects(const XbRdpDirtyRectList *list, const XbRdpDirtyRect *rect)
+{
+    if (list == NULL || rect == NULL || !rect->valid ||
+        list->count <= 0 || !dirty_rect_intersects(&list->bounds, rect)) {
+        return false;
+    }
+
+    for (int i = 0; i < list->count; ++i) {
+        if (dirty_rect_intersects(&list->rects[i], rect)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void update_video_diag(void)
@@ -475,6 +662,8 @@ static void perf_stats_sample(XbRdpPerfStats *stats,
         (int)(((stats->render_skip_count - stats->last_render_skip_count) * 1000u) / elapsed);
     stats->direct_present_per_sec =
         (int)(((stats->direct_present_count - stats->last_direct_present_count) * 1000u) / elapsed);
+    stats->direct_video_rect_per_sec =
+        (int)(((stats->direct_video_rect_total - stats->last_direct_video_rect_total) * 1000u) / elapsed);
 
     stats->sample_tick = tick;
     stats->last_update_count = tls_mcs->update_pdu_count;
@@ -492,6 +681,7 @@ static void perf_stats_sample(XbRdpPerfStats *stats,
     stats->last_render_frame_count = stats->render_frame_count;
     stats->last_render_skip_count = stats->render_skip_count;
     stats->last_direct_present_count = stats->direct_present_count;
+    stats->last_direct_video_rect_total = stats->direct_video_rect_total;
 }
 
 static void perf_stats_note_texture_upload(XbRdpPerfStats *stats,
@@ -554,12 +744,18 @@ static void perf_stats_note_render_skip(XbRdpPerfStats *stats)
     }
 }
 
-static void perf_stats_note_direct_present(XbRdpPerfStats *stats, unsigned int elapsed_ms)
+static void perf_stats_note_direct_present(XbRdpPerfStats *stats,
+                                           unsigned int elapsed_ms,
+                                           int video_rect_count)
 {
     if (stats == NULL) {
         return;
     }
     ++stats->direct_present_count;
+    if (video_rect_count > 0) {
+        stats->direct_video_rect_total += (unsigned long)video_rect_count;
+    }
+    stats->last_direct_video_rect_count = video_rect_count;
     stats->last_direct_present_ms = (int)elapsed_ms;
     stats->last_direct_present_fail_reason = 0;
 }
@@ -1092,6 +1288,30 @@ static void direct_copy_shadow_rect_to_video(uint32_t *dst_fb,
     }
 }
 
+static void direct_copy_remote_rect_list_to_shadow(const XbRdpDirtyRectList *list)
+{
+    if (list == NULL || list->count <= 0) {
+        return;
+    }
+
+    for (int i = 0; i < list->count; ++i) {
+        direct_copy_remote_rect_to_shadow(&list->rects[i]);
+    }
+}
+
+static void direct_copy_shadow_rect_list_to_video(uint32_t *dst_fb,
+                                                  int pitch_pixels,
+                                                  const XbRdpDirtyRectList *list)
+{
+    if (list == NULL || list->count <= 0) {
+        return;
+    }
+
+    for (int i = 0; i < list->count; ++i) {
+        direct_copy_shadow_rect_to_video(dst_fb, pitch_pixels, &list->rects[i]);
+    }
+}
+
 static void direct_put_pixel(uint32_t *dst_fb,
                              int pitch_pixels,
                              int x,
@@ -1295,7 +1515,8 @@ static unsigned int direct_draw_overlay(uint32_t *dst_fb,
     return SDL_GetTicks() - overlay_start;
 }
 
-static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
+static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
+                                 const XbRdpDirtyRect *remote_bounds,
                                  bool full_remote,
                                  bool pointer_changed,
                                  bool overlay_refresh,
@@ -1311,11 +1532,13 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
                                  int pointer_y,
                                  XbRdpDirectCursorState *cursor_state,
                                  int *fail_reason,
-                                 unsigned int *overlay_elapsed)
+                                 unsigned int *overlay_elapsed,
+                                 int *video_rect_count)
 {
     VIDEO_MODE vm = XVideoGetMode();
     uint32_t *dst_fb;
-    XbRdpDirtyRect rect;
+    XbRdpDirtyRectList compose_rects;
+    XbRdpDirtyRectList video_rects;
     XbRdpDirtyRect old_cursor_rect;
     XbRdpDirtyRect new_cursor_rect;
     XbRdpDirtyRect overlay_rect;
@@ -1326,6 +1549,9 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
     }
     if (overlay_elapsed != NULL) {
         *overlay_elapsed = 0;
+    }
+    if (video_rect_count != NULL) {
+        *video_rect_count = 0;
     }
 
     if (!direct_present_supported()) {
@@ -1343,20 +1569,24 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
         return false;
     }
 
-    dirty_rect_reset(&rect);
+    dirty_rect_list_reset(&compose_rects);
+    dirty_rect_list_reset(&video_rects);
     dirty_rect_reset(&old_cursor_rect);
     dirty_rect_reset(&new_cursor_rect);
     direct_get_overlay_bounds(&overlay_rect, overlay_mode);
     direct_get_cursor_bounds(cursor, pointer_x, pointer_y, &new_cursor_rect);
 
     if (full_remote) {
-        dirty_rect_add_bounds(&rect, 0, 0, XBRDP_FB_WIDTH - 1, XBRDP_FB_HEIGHT - 1);
-    } else if (remote_rect != NULL && remote_rect->valid) {
-        dirty_rect_add_bounds(&rect,
-                              remote_rect->left,
-                              remote_rect->top,
-                              remote_rect->right,
-                              remote_rect->bottom);
+        dirty_rect_list_add_bounds(&compose_rects, 0, 0, XBRDP_FB_WIDTH - 1, XBRDP_FB_HEIGHT - 1);
+        dirty_rect_list_add_bounds(&video_rects, 0, 0, XBRDP_FB_WIDTH - 1, XBRDP_FB_HEIGHT - 1);
+    } else if (remote_rects != NULL && remote_rects->count > 0) {
+        for (int i = 0; i < remote_rects->count; ++i) {
+            dirty_rect_list_add_rect(&compose_rects, &remote_rects->rects[i]);
+            dirty_rect_list_add_rect(&video_rects, &remote_rects->rects[i]);
+        }
+    } else if (remote_bounds != NULL && remote_bounds->valid) {
+        dirty_rect_list_add_rect(&compose_rects, remote_bounds);
+        dirty_rect_list_add_rect(&video_rects, remote_bounds);
     }
 
     if (cursor_state != NULL && cursor_state->valid && pointer_changed) {
@@ -1365,42 +1595,33 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
                               cursor_state->top,
                               cursor_state->right,
                               cursor_state->bottom);
-        dirty_rect_add_bounds(&rect,
-                              old_cursor_rect.left,
-                              old_cursor_rect.top,
-                              old_cursor_rect.right,
-                              old_cursor_rect.bottom);
+        dirty_rect_list_add_rect(&compose_rects, &old_cursor_rect);
+        dirty_rect_list_add_rect(&video_rects, &old_cursor_rect);
     }
 
     if (pointer_changed ||
-        dirty_rect_intersects(&rect, &new_cursor_rect) ||
+        dirty_rect_list_intersects(&video_rects, &new_cursor_rect) ||
         (overlay_refresh && dirty_rect_intersects(&overlay_rect, &new_cursor_rect))) {
-        dirty_rect_add_bounds(&rect,
-                              new_cursor_rect.left,
-                              new_cursor_rect.top,
-                              new_cursor_rect.right,
-                              new_cursor_rect.bottom);
+        dirty_rect_list_add_rect(&compose_rects, &new_cursor_rect);
+        dirty_rect_list_add_rect(&video_rects, &new_cursor_rect);
     }
 
     if (overlay_mode != XBRDP_OVERLAY_HIDDEN) {
         overlay_draw_needed = full_remote ||
                               overlay_refresh ||
-                              dirty_rect_intersects(&rect, &overlay_rect) ||
+                              dirty_rect_list_intersects(&video_rects, &overlay_rect) ||
                               dirty_rect_intersects(&old_cursor_rect, &overlay_rect);
         if (overlay_refresh) {
-            dirty_rect_add_bounds(&rect,
-                                  overlay_rect.left,
-                                  overlay_rect.top,
-                                  overlay_rect.right,
-                                  overlay_rect.bottom);
+            dirty_rect_list_add_rect(&compose_rects, &overlay_rect);
+            dirty_rect_list_add_rect(&video_rects, &overlay_rect);
         }
     }
 
-    if (!rect.valid) {
+    if (video_rects.count <= 0) {
         return true;
     }
 
-    direct_copy_remote_rect_to_shadow(&rect);
+    direct_copy_remote_rect_list_to_shadow(&compose_rects);
     if (overlay_draw_needed) {
         if (overlay_elapsed != NULL) {
             *overlay_elapsed = direct_draw_overlay(direct_framebuffer,
@@ -1441,8 +1662,11 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
                                  cursor_state);
     }
 
-    direct_copy_shadow_rect_to_video(dst_fb, vm.width, &rect);
+    direct_copy_shadow_rect_list_to_video(dst_fb, vm.width, &video_rects);
     XVideoFlushFB();
+    if (video_rect_count != NULL) {
+        *video_rect_count = video_rects.count;
+    }
     return true;
 }
 
@@ -1717,10 +1941,12 @@ static void draw_perf_overlay(XbRdpOverlayTarget *target,
 
     snprintf(line,
              sizeof(line),
-             "DRAW R%d S%d D%d DT%lu DA%lu DF%lu FR%d DI%lu DL%d %c B%lu Q%d",
+             "DRAW R%d S%d D%d V%d L%d DT%lu DA%lu DF%lu FR%d DI%lu DL%d %c B%lu Q%d",
              perf != NULL ? perf->render_per_sec : 0,
              perf != NULL ? perf->render_skip_per_sec : 0,
              perf != NULL ? perf->direct_present_per_sec : 0,
+             perf != NULL ? perf->direct_video_rect_per_sec : 0,
+             perf != NULL ? perf->last_direct_video_rect_count : 0,
              perf != NULL ? perf->direct_present_count : 0,
              perf != NULL ? perf->direct_present_attempt_count : 0,
              perf != NULL ? perf->direct_present_fail_count : 0,
@@ -2140,9 +2366,11 @@ int main(void)
         bool should_render = false;
         bool direct_candidate = false;
         XbRdpDirtyRect upload_rect;
+        XbRdpDirtyRectList upload_rects;
         SDL_Event e;
         int input_count_before = tls_mcs.input_event_count;
         dirty_rect_reset(&upload_rect);
+        dirty_rect_list_reset(&upload_rects);
         while (SDL_PollEvent(&e)) {
             if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) &&
                 is_local_key(e.key.keysym.scancode)) {
@@ -2185,6 +2413,7 @@ int main(void)
                     framebuffer_has_remote = true;
                     framebuffer_dirty = true;
                     dirty_rect_add_pdu(&upload_rect, &tls_mcs.server_response);
+                    dirty_rect_list_add_pdu(&upload_rects, &tls_mcs.server_response);
                 } else if (read_status == XBRDP_TLS_READ_TIMEOUT) {
                     break;
                 } else if (read_status != XBRDP_TLS_OK) {
@@ -2265,9 +2494,11 @@ int main(void)
                                last_render_overlay_mode != overlay_mode;
             int direct_fail_reason = 0;
             unsigned int direct_overlay_elapsed = 0;
+            int direct_video_rect_count = 0;
             unsigned int direct_start = SDL_GetTicks();
             perf_stats_note_direct_attempt(&perf_stats);
-            if (direct_present_frame(&upload_rect,
+            if (direct_present_frame(&upload_rects,
+                                     &upload_rect,
                                      full_direct,
                                      pointer_changed,
                                      overlay_changed,
@@ -2283,13 +2514,16 @@ int main(void)
                                      pointer_y,
                                      &direct_cursor,
                                      &direct_fail_reason,
-                                     &direct_overlay_elapsed)) {
+                                     &direct_overlay_elapsed,
+                                     &direct_video_rect_count)) {
                 unsigned int direct_elapsed = SDL_GetTicks() - direct_start;
                 perf_stats_note_render(&perf_stats,
                                        direct_elapsed,
                                        direct_overlay_elapsed,
                                        direct_elapsed);
-                perf_stats_note_direct_present(&perf_stats, direct_elapsed);
+                perf_stats_note_direct_present(&perf_stats,
+                                               direct_elapsed,
+                                               direct_video_rect_count);
                 last_render_pointer_x = pointer_x;
                 last_render_pointer_y = pointer_y;
                 last_render_pointer_update_count = tls_mcs.pointer_update_count;

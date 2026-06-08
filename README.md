@@ -143,6 +143,8 @@ Useful performance fields:
   bitmap decode, texture upload, graphics render, overlay draw, and present
 - `DRAW R/S/D`: SDL-rendered frames, skipped frames, and direct framebuffer
   presents per second
+- `DRAW V/L`: direct framebuffer video rectangles per second and last present
+  rectangle count
 - `DT/DA/DF/FR/DI/DL`: direct-present totals, attempts, failures, failure
   reason, idle skips, and last direct-present duration
 - `VID` and `MODE`: selected Xbox video mode and requested RDP desktop size
