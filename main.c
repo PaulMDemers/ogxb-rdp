@@ -3730,6 +3730,50 @@ static bool overlay_needs_render(const XbRdpOverlayCache *cache,
            tick - cache->last_update_tick >= XBRDP_OVERLAY_REFRESH_MS;
 }
 
+static void reset_remote_framebuffers(bool *framebuffer_has_remote,
+                                      bool *framebuffer_dirty)
+{
+    if (framebuffer_has_remote != NULL) {
+        *framebuffer_has_remote = false;
+    }
+    if (framebuffer_dirty != NULL) {
+        *framebuffer_dirty = false;
+    }
+    memset(rdp_framebuffer, 0, sizeof(rdp_framebuffer));
+    memset(direct_framebuffer, 0, sizeof(direct_framebuffer));
+}
+
+static void reset_render_tracking(int *last_render_pointer_x,
+                                  int *last_render_pointer_y,
+                                  int *last_render_pointer_update_count,
+                                  XbRdpOverlayMode *last_render_overlay_mode,
+                                  unsigned int *last_direct_overlay_tick,
+                                  XbRdpDirectCursorState *direct_cursor,
+                                  XbRdpOverlayCache *overlay_cache)
+{
+    if (last_render_pointer_x != NULL) {
+        *last_render_pointer_x = -1;
+    }
+    if (last_render_pointer_y != NULL) {
+        *last_render_pointer_y = -1;
+    }
+    if (last_render_pointer_update_count != NULL) {
+        *last_render_pointer_update_count = -1;
+    }
+    if (last_render_overlay_mode != NULL) {
+        *last_render_overlay_mode = XBRDP_OVERLAY_HIDDEN;
+    }
+    if (last_direct_overlay_tick != NULL) {
+        *last_direct_overlay_tick = 0;
+    }
+    if (direct_cursor != NULL) {
+        memset(direct_cursor, 0, sizeof(*direct_cursor));
+    }
+    if (overlay_cache != NULL) {
+        overlay_cache->valid = false;
+    }
+}
+
 static void log_probe_result(const XbRdpProbeResult *result)
 {
     uint8_t mcs_initial[768];
@@ -3885,14 +3929,7 @@ static bool connect_profile(const XbRdpConnectionProfile *profile,
     if (tls_attempted != NULL) {
         *tls_attempted = false;
     }
-    if (framebuffer_has_remote != NULL) {
-        *framebuffer_has_remote = false;
-    }
-    if (framebuffer_dirty != NULL) {
-        *framebuffer_dirty = false;
-    }
-    memset(rdp_framebuffer, 0, sizeof(rdp_framebuffer));
-    memset(direct_framebuffer, 0, sizeof(direct_framebuffer));
+    reset_remote_framebuffers(framebuffer_has_remote, framebuffer_dirty);
 
     debugPrint("RDP profile. %s\n", profile->name);
     debugPrint("RDP server.. %s:%d\n", profile->host, profile->port);
@@ -4074,18 +4111,32 @@ int main(void)
                 continue;
             }
             if (app_state != XBRDP_APP_SESSION &&
-                app_state != XBRDP_APP_PROFILE_EDIT &&
-                handle_menu_event(&e,
-                                  &app_state,
-                                  &connect_requested,
-                                  &menu_move_delta,
-                                  &save_requested,
-                                  &reload_requested,
-                                  &edit_requested,
-                                  &new_requested,
-                                  &delete_requested)) {
-                last_planning_tick = 0;
-                continue;
+                app_state != XBRDP_APP_PROFILE_EDIT) {
+                XbRdpAppState old_app_state = app_state;
+                if (handle_menu_event(&e,
+                                      &app_state,
+                                      &connect_requested,
+                                      &menu_move_delta,
+                                      &save_requested,
+                                      &reload_requested,
+                                      &edit_requested,
+                                      &new_requested,
+                                      &delete_requested)) {
+                    if (old_app_state == XBRDP_APP_DISCONNECTED &&
+                        app_state == XBRDP_APP_PROFILE_MENU) {
+                        menu_message[0] = '\0';
+                        reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
+                        reset_render_tracking(&last_render_pointer_x,
+                                              &last_render_pointer_y,
+                                              &last_render_pointer_update_count,
+                                              &last_render_overlay_mode,
+                                              &last_direct_overlay_tick,
+                                              &direct_cursor,
+                                              &overlay_cache);
+                    }
+                    last_planning_tick = 0;
+                    continue;
+                }
             }
             if (app_state == XBRDP_APP_SESSION) {
                 handle_input_event(&e, session, &tls_mcs, &pointer_x, &pointer_y);
@@ -4183,6 +4234,15 @@ int main(void)
                     }
                     if (usb_back && app_state == XBRDP_APP_DISCONNECTED) {
                         app_state = XBRDP_APP_PROFILE_MENU;
+                        menu_message[0] = '\0';
+                        reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
+                        reset_render_tracking(&last_render_pointer_x,
+                                              &last_render_pointer_y,
+                                              &last_render_pointer_update_count,
+                                              &last_render_overlay_mode,
+                                              &last_direct_overlay_tick,
+                                              &direct_cursor,
+                                              &overlay_cache);
                         last_planning_tick = 0;
                     }
                     if (usb_left_click &&
@@ -4212,6 +4272,15 @@ int main(void)
                     }
                     if (usb_right_click && app_state == XBRDP_APP_DISCONNECTED) {
                         app_state = XBRDP_APP_PROFILE_MENU;
+                        menu_message[0] = '\0';
+                        reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
+                        reset_render_tracking(&last_render_pointer_x,
+                                              &last_render_pointer_y,
+                                              &last_render_pointer_update_count,
+                                              &last_render_overlay_mode,
+                                              &last_direct_overlay_tick,
+                                              &direct_cursor,
+                                              &overlay_cache);
                         last_planning_tick = 0;
                     }
                 }
@@ -4336,11 +4405,13 @@ int main(void)
                 app_state = XBRDP_APP_SESSION;
                 last_refresh_tick = SDL_GetTicks();
                 last_input_tick = 0;
-                last_render_pointer_x = -1;
-                last_render_pointer_y = -1;
-                last_render_pointer_update_count = -1;
-                last_render_overlay_mode = XBRDP_OVERLAY_HIDDEN;
-                direct_cursor.valid = false;
+                reset_render_tracking(&last_render_pointer_x,
+                                      &last_render_pointer_y,
+                                      &last_render_pointer_update_count,
+                                      &last_render_overlay_mode,
+                                      &last_direct_overlay_tick,
+                                      &direct_cursor,
+                                      &overlay_cache);
                 snprintf(menu_message, sizeof(menu_message), "Connected; waiting for desktop");
             } else {
                 app_state = XBRDP_APP_DISCONNECTED;
@@ -4349,6 +4420,14 @@ int main(void)
                                        tls_attempted,
                                        menu_message,
                                        sizeof(menu_message));
+                reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
+                reset_render_tracking(&last_render_pointer_x,
+                                      &last_render_pointer_y,
+                                      &last_render_pointer_update_count,
+                                      &last_render_overlay_mode,
+                                      &last_direct_overlay_tick,
+                                      &direct_cursor,
+                                      &overlay_cache);
             }
             last_planning_tick = 0;
             continue;
@@ -4392,8 +4471,14 @@ int main(void)
                     XbRdp_SessionClose(session);
                     session = NULL;
                     app_state = XBRDP_APP_DISCONNECTED;
-                    framebuffer_has_remote = false;
-                    framebuffer_dirty = false;
+                    reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
+                    reset_render_tracking(&last_render_pointer_x,
+                                          &last_render_pointer_y,
+                                          &last_render_pointer_update_count,
+                                          &last_render_overlay_mode,
+                                          &last_direct_overlay_tick,
+                                          &direct_cursor,
+                                          &overlay_cache);
                     last_planning_tick = 0;
                     break;
                 }
