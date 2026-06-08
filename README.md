@@ -23,6 +23,7 @@ Working today:
 - Local and server cursor rendering
 - Diagnostic overlays and performance counters
 - Multiple compile-time video/RDP desktop profiles
+- Direct framebuffer presentation for 1:1 profiles, with SDL fallback
 
 Not implemented yet:
 
@@ -96,6 +97,21 @@ the profile targets also copy named executables:
 Generated XBEs, ISOs, object files, dependency files, emulator screenshots, and
 local configuration are ignored by Git.
 
+## Video Profiles
+
+The default profile is `480p` and is the safest build for broad testing. Higher
+resolution profiles are useful on component or HDMI-adapter setups when the Xbox
+dashboard video flags allow those modes.
+
+- `480p`: best overall performance and recommended first test
+- `480w`: 720x480 wide desktop, also direct-rendered when the video mode matches
+- `540p`: 960x540 RDP desktop inside a 720p display mode; uses SDL fallback
+  because the display and desktop are intentionally scaled
+- `720p`: usable on hardware, but heavy motion such as dragging windows costs
+  more CPU and memory bandwidth
+- `1080i`: usable for normal desktop interaction on tested hardware, with the
+  same heavy-motion caveat as 720p
+
 ## Controls
 
 Keyboard:
@@ -128,13 +144,15 @@ Useful performance fields:
 - `DRAW R/S/D`: SDL-rendered frames, skipped frames, and direct framebuffer
   presents per second
 - `DT/DA/DF/FR/DI/DL`: direct-present totals, attempts, failures, failure
-  reason, hidden idle skips, and last direct-present duration
+  reason, idle skips, and last direct-present duration
 - `VID` and `MODE`: selected Xbox video mode and requested RDP desktop size
 - `ENC`: detected AV pack and enabled 480p/720p/1080i flags
 
-Hidden overlay mode can use an experimental direct framebuffer presenter for
-32 bpp, 1:1 display/RDP modes. This bypasses SDL's software-present path and
-copies dirty rectangles directly through `XVideoGetFB()`.
+For 32 bpp, 1:1 display/RDP modes, the client presents through a direct
+framebuffer path. Remote pixels, overlays, and the cursor are composed into a
+shadow framebuffer first, then copied to video memory as finished dirty
+rectangles through `XVideoGetFB()`. SDL remains the fallback for scaled modes,
+unsupported video modes, and development smoke testing.
 
 ## Development Notes
 
@@ -142,11 +160,10 @@ This is intentionally a narrow RDP implementation. FreeRDP and rdesktop are
 useful references, but this codebase currently implements only the pieces needed
 for a basic LAN desktop session on constrained Xbox hardware.
 
-The next major rendering milestone is to promote the direct framebuffer path
-from hidden-overlay mode into the primary renderer, then draw the minimal/perf
-overlay directly into the framebuffer. SDL should remain useful as a fallback
-and development aid, but the Xbox SDL backend's software present path is the
-current high-resolution bottleneck.
+The current renderer is optimized for low-motion desktop use. Large animated
+regions and window dragging can still flood the client with bitmap updates,
+especially at 720p and 1080i, so future work should focus on update coalescing,
+motion-heavy scheduling, and RDP performance hints.
 
 ## Repository Layout
 

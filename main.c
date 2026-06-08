@@ -132,7 +132,15 @@ typedef struct XbRdpDirectCursorState {
     int bottom;
 } XbRdpDirectCursorState;
 
+typedef struct XbRdpOverlayTarget {
+    SDL_Renderer *renderer;
+    uint32_t *framebuffer;
+    int pitch_pixels;
+    bool direct;
+} XbRdpOverlayTarget;
+
 static uint32_t rdp_framebuffer[XBRDP_FB_WIDTH * XBRDP_FB_HEIGHT];
+static uint32_t direct_framebuffer[XBRDP_FB_WIDTH * XBRDP_FB_HEIGHT];
 static XbRdpPointerImage active_pointer;
 static XbRdpPointerImage pointer_cache[XBRDP_POINTER_CACHE_SIZE];
 static int g_display_width = XBRDP_DISPLAY_WIDTH;
@@ -240,6 +248,18 @@ static void dirty_rect_add_bounds(XbRdpDirtyRect *rect,
     if (bottom > rect->bottom) {
         rect->bottom = bottom;
     }
+}
+
+static bool dirty_rect_intersects(const XbRdpDirtyRect *a, const XbRdpDirtyRect *b)
+{
+    if (a == NULL || b == NULL || !a->valid || !b->valid) {
+        return false;
+    }
+
+    return a->left <= b->right &&
+           a->right >= b->left &&
+           a->top <= b->bottom &&
+           a->bottom >= b->top;
 }
 
 static void update_video_diag(void)
@@ -709,7 +729,133 @@ static void fill_planning_texture(SDL_Texture *texture,
     SDL_UnlockTexture(texture);
 }
 
-static void draw_overlay_char(SDL_Renderer *renderer, int x, int y, char ch, int scale)
+static bool upload_framebuffer_texture(SDL_Texture *texture,
+                                       const XbRdpDirtyRect *rect,
+                                       bool full_upload,
+                                       XbRdpPerfStats *perf)
+{
+    if (texture == NULL) {
+        return false;
+    }
+
+    if (!full_upload && rect != NULL && rect->valid) {
+        SDL_Rect src_rect = {
+            rect->left,
+            rect->top,
+            rect->right - rect->left + 1,
+            rect->bottom - rect->top + 1
+        };
+        const uint32_t *pixels = rdp_framebuffer +
+                                 rect->top * XBRDP_FB_WIDTH +
+                                 rect->left;
+        unsigned int upload_start = SDL_GetTicks();
+        SDL_UpdateTexture(texture,
+                          &src_rect,
+                          pixels,
+                          XBRDP_FB_WIDTH * (int)sizeof(uint32_t));
+        perf_stats_note_texture_upload(perf,
+                                       false,
+                                       src_rect.w,
+                                       src_rect.h,
+                                       SDL_GetTicks() - upload_start);
+        return true;
+    }
+
+    unsigned int upload_start = SDL_GetTicks();
+    SDL_UpdateTexture(texture,
+                      NULL,
+                      rdp_framebuffer,
+                      XBRDP_FB_WIDTH * (int)sizeof(uint32_t));
+    perf_stats_note_texture_upload(perf,
+                                   true,
+                                   XBRDP_FB_WIDTH,
+                                   XBRDP_FB_HEIGHT,
+                                   SDL_GetTicks() - upload_start);
+    return true;
+}
+
+static uint32_t overlay_blend_pixel(uint32_t dst, uint32_t src, uint8_t alpha)
+{
+    uint32_t inv = 255u - alpha;
+    uint32_t sr = (src >> 16) & 0xffu;
+    uint32_t sg = (src >> 8) & 0xffu;
+    uint32_t sb = src & 0xffu;
+    uint32_t dr = (dst >> 16) & 0xffu;
+    uint32_t dg = (dst >> 8) & 0xffu;
+    uint32_t db = dst & 0xffu;
+
+    dr = (sr * alpha + dr * inv + 127u) / 255u;
+    dg = (sg * alpha + dg * inv + 127u) / 255u;
+    db = (sb * alpha + db * inv + 127u) / 255u;
+    return (dr << 16) | (dg << 8) | db;
+}
+
+static void overlay_fill_rect(XbRdpOverlayTarget *target,
+                              int x,
+                              int y,
+                              int width,
+                              int height,
+                              uint32_t color,
+                              uint8_t alpha)
+{
+    if (target == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+
+    if (!target->direct) {
+        SDL_Rect rect = { x, y, width, height };
+        SDL_SetRenderDrawBlendMode(target->renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(target->renderer,
+                               (uint8_t)(color >> 16),
+                               (uint8_t)(color >> 8),
+                               (uint8_t)color,
+                               alpha);
+        SDL_RenderFillRect(target->renderer, &rect);
+        return;
+    }
+
+    if (target->framebuffer == NULL || target->pitch_pixels <= 0) {
+        return;
+    }
+
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    if (y < 0) {
+        height += y;
+        y = 0;
+    }
+    if (x + width > XBRDP_FB_WIDTH) {
+        width = XBRDP_FB_WIDTH - x;
+    }
+    if (y + height > XBRDP_FB_HEIGHT) {
+        height = XBRDP_FB_HEIGHT - y;
+    }
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    for (int yy = 0; yy < height; ++yy) {
+        uint32_t *dst = target->framebuffer + (y + yy) * target->pitch_pixels + x;
+        if (alpha == 255) {
+            for (int xx = 0; xx < width; ++xx) {
+                dst[xx] = color;
+            }
+        } else {
+            for (int xx = 0; xx < width; ++xx) {
+                dst[xx] = overlay_blend_pixel(dst[xx], color, alpha);
+            }
+        }
+    }
+}
+
+static void overlay_draw_char(XbRdpOverlayTarget *target,
+                              int x,
+                              int y,
+                              char ch,
+                              int scale,
+                              uint32_t color)
 {
     unsigned char c = (unsigned char)ch;
     const unsigned char *glyph = overlay_font + c * FONT_HEIGHT;
@@ -719,23 +865,48 @@ static void draw_overlay_char(SDL_Renderer *renderer, int x, int y, char ch, int
         glyph = overlay_font + c * FONT_HEIGHT;
     }
 
-    SDL_Rect pixel;
-    pixel.w = scale;
-    pixel.h = scale;
+    if (target != NULL && target->direct && target->framebuffer != NULL && scale == 1) {
+        for (int row = 0; row < FONT_HEIGHT; ++row) {
+            int dst_y = y + row;
+            unsigned char bits = glyph[row];
+            if (dst_y < 0 || dst_y >= XBRDP_FB_HEIGHT) {
+                continue;
+            }
+            for (int col = 0; col < FONT_WIDTH; ++col) {
+                int dst_x = x + col;
+                if (dst_x < 0 || dst_x >= XBRDP_FB_WIDTH) {
+                    continue;
+                }
+                if ((bits & (0x80u >> col)) != 0) {
+                    target->framebuffer[dst_y * target->pitch_pixels + dst_x] = color;
+                }
+            }
+        }
+        return;
+    }
 
     for (int row = 0; row < FONT_HEIGHT; ++row) {
         unsigned char bits = glyph[row];
         for (int col = 0; col < FONT_WIDTH; ++col) {
             if ((bits & (0x80u >> col)) != 0) {
-                pixel.x = x + col * scale;
-                pixel.y = y + row * scale;
-                SDL_RenderFillRect(renderer, &pixel);
+                overlay_fill_rect(target,
+                                  x + col * scale,
+                                  y + row * scale,
+                                  scale,
+                                  scale,
+                                  color,
+                                  255);
             }
         }
     }
 }
 
-static void draw_overlay_text(SDL_Renderer *renderer, int x, int y, const char *text, int scale)
+static void overlay_draw_text(XbRdpOverlayTarget *target,
+                              int x,
+                              int y,
+                              const char *text,
+                              int scale,
+                              uint32_t color)
 {
     int start_x = x;
 
@@ -744,7 +915,7 @@ static void draw_overlay_text(SDL_Renderer *renderer, int x, int y, const char *
             y += (FONT_HEIGHT + 2) * scale;
             x = start_x;
         } else {
-            draw_overlay_char(renderer, x, y, *text, scale);
+            overlay_draw_char(target, x, y, *text, scale, color);
             x += (FONT_WIDTH + 1) * scale;
         }
         ++text;
@@ -879,25 +1050,45 @@ static bool direct_present_supported(void)
            g_display_height == XBRDP_FB_HEIGHT;
 }
 
-static void direct_copy_remote_rect(const XbRdpDirtyRect *rect)
+static void direct_copy_remote_rect_to_shadow(const XbRdpDirtyRect *rect)
 {
-    VIDEO_MODE vm = XVideoGetMode();
-    uint32_t *dst_fb = (uint32_t *)XVideoGetFB();
     const uint32_t *src;
     uint32_t *dst;
     int width;
 
-    if (rect == NULL || !rect->valid || dst_fb == NULL) {
+    if (rect == NULL || !rect->valid) {
         return;
     }
 
     width = rect->right - rect->left + 1;
     src = rdp_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
-    dst = dst_fb + rect->top * vm.width + rect->left;
+    dst = direct_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
     for (int y = rect->top; y <= rect->bottom; ++y) {
         memcpy(dst, src, (size_t)width * sizeof(uint32_t));
         src += XBRDP_FB_WIDTH;
-        dst += vm.width;
+        dst += XBRDP_FB_WIDTH;
+    }
+}
+
+static void direct_copy_shadow_rect_to_video(uint32_t *dst_fb,
+                                             int pitch_pixels,
+                                             const XbRdpDirtyRect *rect)
+{
+    const uint32_t *src;
+    uint32_t *dst;
+    int width;
+
+    if (rect == NULL || !rect->valid || dst_fb == NULL || pitch_pixels <= 0) {
+        return;
+    }
+
+    width = rect->right - rect->left + 1;
+    src = direct_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
+    dst = dst_fb + rect->top * pitch_pixels + rect->left;
+    for (int y = rect->top; y <= rect->bottom; ++y) {
+        memcpy(dst, src, (size_t)width * sizeof(uint32_t));
+        src += XBRDP_FB_WIDTH;
+        dst += pitch_pixels;
     }
 }
 
@@ -1021,21 +1212,120 @@ static bool direct_draw_server_cursor(uint32_t *dst_fb,
     return true;
 }
 
+static void draw_overlay_content(XbRdpOverlayTarget *target,
+                                 XbRdpOverlayMode mode,
+                                 const XbRdpProbeResult *probe,
+                                 const XbRdpTlsMcsResult *tls_mcs,
+                                 bool tls_attempted,
+                                 int net_status,
+                                 const XbRdpUsbInputState *usb_input,
+                                 const XbRdpPerfStats *perf);
+
+static void direct_add_overlay_bounds(XbRdpDirtyRect *rect, XbRdpOverlayMode mode)
+{
+    if (mode == XBRDP_OVERLAY_FULL) {
+        dirty_rect_add_bounds(rect, 12, 12, 627, 321);
+    } else if (mode == XBRDP_OVERLAY_PERF) {
+        dirty_rect_add_bounds(rect, 8, 8, 623, 283);
+    } else if (mode == XBRDP_OVERLAY_MINIMAL) {
+        dirty_rect_add_bounds(rect, 8, 8, 439, 63);
+    }
+}
+
+static void direct_get_overlay_bounds(XbRdpDirtyRect *rect, XbRdpOverlayMode mode)
+{
+    dirty_rect_reset(rect);
+    direct_add_overlay_bounds(rect, mode);
+}
+
+static bool direct_get_cursor_bounds(const XbRdpPointerImage *cursor,
+                                     int pointer_x,
+                                     int pointer_y,
+                                     XbRdpDirtyRect *rect)
+{
+    int draw_x = pointer_x;
+    int draw_y = pointer_y;
+    int draw_w = 15;
+    int draw_h = 24;
+
+    dirty_rect_reset(rect);
+    if (cursor != NULL && cursor->valid && cursor->visible &&
+        cursor->width > 0 && cursor->height > 0 &&
+        cursor->width <= XBRDP_POINTER_MAX_WIDTH &&
+        cursor->height <= XBRDP_POINTER_MAX_HEIGHT) {
+        draw_x = pointer_x - cursor->hot_x;
+        draw_y = pointer_y - cursor->hot_y;
+        draw_w = (int)cursor->width;
+        draw_h = (int)cursor->height;
+    }
+
+    dirty_rect_add_bounds(rect,
+                          draw_x,
+                          draw_y,
+                          draw_x + draw_w - 1,
+                          draw_y + draw_h - 1);
+    return rect->valid;
+}
+
+static unsigned int direct_draw_overlay(uint32_t *dst_fb,
+                                        int pitch_pixels,
+                                        XbRdpOverlayMode mode,
+                                        const XbRdpProbeResult *probe,
+                                        const XbRdpTlsMcsResult *tls_mcs,
+                                        bool tls_attempted,
+                                        int net_status,
+                                        const XbRdpUsbInputState *usb_input,
+                                        const XbRdpPerfStats *perf)
+{
+    unsigned int overlay_start;
+    XbRdpOverlayTarget target;
+
+    if (mode == XBRDP_OVERLAY_HIDDEN || dst_fb == NULL || pitch_pixels <= 0) {
+        return 0;
+    }
+
+    memset(&target, 0, sizeof(target));
+    target.framebuffer = dst_fb;
+    target.pitch_pixels = pitch_pixels;
+    target.direct = true;
+
+    overlay_start = SDL_GetTicks();
+    draw_overlay_content(&target, mode, probe, tls_mcs, tls_attempted,
+                         net_status, usb_input, perf);
+    return SDL_GetTicks() - overlay_start;
+}
+
 static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
                                  bool full_remote,
                                  bool pointer_changed,
+                                 bool overlay_refresh,
+                                 XbRdpOverlayMode overlay_mode,
+                                 const XbRdpProbeResult *probe,
+                                 const XbRdpTlsMcsResult *tls_mcs,
+                                 bool tls_attempted,
+                                 int net_status,
+                                 const XbRdpUsbInputState *usb_input,
+                                 const XbRdpPerfStats *perf,
                                  const XbRdpPointerImage *cursor,
                                  int pointer_x,
                                  int pointer_y,
                                  XbRdpDirectCursorState *cursor_state,
-                                 int *fail_reason)
+                                 int *fail_reason,
+                                 unsigned int *overlay_elapsed)
 {
     VIDEO_MODE vm = XVideoGetMode();
     uint32_t *dst_fb;
     XbRdpDirtyRect rect;
+    XbRdpDirtyRect old_cursor_rect;
+    XbRdpDirtyRect new_cursor_rect;
+    XbRdpDirtyRect overlay_rect;
+    bool overlay_draw_needed = false;
 
     if (fail_reason != NULL) {
         *fail_reason = 0;
+    }
+    if (overlay_elapsed != NULL) {
+        *overlay_elapsed = 0;
     }
 
     if (!direct_present_supported()) {
@@ -1054,6 +1344,11 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
     }
 
     dirty_rect_reset(&rect);
+    dirty_rect_reset(&old_cursor_rect);
+    dirty_rect_reset(&new_cursor_rect);
+    direct_get_overlay_bounds(&overlay_rect, overlay_mode);
+    direct_get_cursor_bounds(cursor, pointer_x, pointer_y, &new_cursor_rect);
+
     if (full_remote) {
         dirty_rect_add_bounds(&rect, 0, 0, XBRDP_FB_WIDTH - 1, XBRDP_FB_HEIGHT - 1);
     } else if (remote_rect != NULL && remote_rect->valid) {
@@ -1065,27 +1360,93 @@ static bool direct_present_frame(const XbRdpDirtyRect *remote_rect,
     }
 
     if (cursor_state != NULL && cursor_state->valid && pointer_changed) {
-        dirty_rect_add_bounds(&rect,
+        dirty_rect_add_bounds(&old_cursor_rect,
                               cursor_state->left,
                               cursor_state->top,
                               cursor_state->right,
                               cursor_state->bottom);
+        dirty_rect_add_bounds(&rect,
+                              old_cursor_rect.left,
+                              old_cursor_rect.top,
+                              old_cursor_rect.right,
+                              old_cursor_rect.bottom);
     }
 
-    direct_copy_remote_rect(&rect);
+    if (pointer_changed ||
+        dirty_rect_intersects(&rect, &new_cursor_rect) ||
+        (overlay_refresh && dirty_rect_intersects(&overlay_rect, &new_cursor_rect))) {
+        dirty_rect_add_bounds(&rect,
+                              new_cursor_rect.left,
+                              new_cursor_rect.top,
+                              new_cursor_rect.right,
+                              new_cursor_rect.bottom);
+    }
+
+    if (overlay_mode != XBRDP_OVERLAY_HIDDEN) {
+        overlay_draw_needed = full_remote ||
+                              overlay_refresh ||
+                              dirty_rect_intersects(&rect, &overlay_rect) ||
+                              dirty_rect_intersects(&old_cursor_rect, &overlay_rect);
+        if (overlay_refresh) {
+            dirty_rect_add_bounds(&rect,
+                                  overlay_rect.left,
+                                  overlay_rect.top,
+                                  overlay_rect.right,
+                                  overlay_rect.bottom);
+        }
+    }
+
+    if (!rect.valid) {
+        return true;
+    }
+
+    direct_copy_remote_rect_to_shadow(&rect);
+    if (overlay_draw_needed) {
+        if (overlay_elapsed != NULL) {
+            *overlay_elapsed = direct_draw_overlay(direct_framebuffer,
+                                                   XBRDP_FB_WIDTH,
+                                                   overlay_mode,
+                                                   probe,
+                                                   tls_mcs,
+                                                   tls_attempted,
+                                                   net_status,
+                                                   usb_input,
+                                                   perf);
+        } else {
+            direct_draw_overlay(direct_framebuffer,
+                                XBRDP_FB_WIDTH,
+                                overlay_mode,
+                                probe,
+                                tls_mcs,
+                                tls_attempted,
+                                net_status,
+                                usb_input,
+                                perf);
+        }
+    }
 
     if (cursor_state != NULL) {
         cursor_state->valid = false;
     }
-    if (!direct_draw_server_cursor(dst_fb, vm.width, cursor, pointer_x, pointer_y, cursor_state)) {
-        direct_draw_local_cursor(dst_fb, vm.width, pointer_x, pointer_y, cursor_state);
+    if (!direct_draw_server_cursor(direct_framebuffer,
+                                   XBRDP_FB_WIDTH,
+                                   cursor,
+                                   pointer_x,
+                                   pointer_y,
+                                   cursor_state)) {
+        direct_draw_local_cursor(direct_framebuffer,
+                                 XBRDP_FB_WIDTH,
+                                 pointer_x,
+                                 pointer_y,
+                                 cursor_state);
     }
 
+    direct_copy_shadow_rect_to_video(dst_fb, vm.width, &rect);
     XVideoFlushFB();
     return true;
 }
 
-static void draw_status_overlay(SDL_Renderer *renderer,
+static void draw_status_overlay(XbRdpOverlayTarget *target,
                                 const XbRdpProbeResult *probe,
                                 const XbRdpTlsMcsResult *tls_mcs,
                                 bool tls_attempted,
@@ -1093,13 +1454,9 @@ static void draw_status_overlay(SDL_Renderer *renderer,
                                 const XbRdpUsbInputState *usb_input)
 {
     char line[128];
-    SDL_Rect panel = { 12, 12, 616, 310 };
+    uint32_t text_color = 0x00ffffffu;
 
-    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 190);
-    SDL_RenderFillRect(renderer, &panel);
-
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    overlay_fill_rect(target, 12, 12, 616, 310, 0x00000000u, 190);
 #if XBRDP_NET_USE_STATIC
     snprintf(line, sizeof(line), "NET %d STATIC IP %s  RDP %s:%d",
              net_status,
@@ -1113,7 +1470,7 @@ static void draw_status_overlay(SDL_Renderer *renderer,
              XBRDP_SERVER_HOST,
              XBRDP_SERVER_PORT);
 #endif
-    draw_overlay_text(renderer, 24, 24, line, 1);
+    overlay_draw_text(target, 24, 24, line, 1, text_color);
 
     snprintf(line, sizeof(line), "VID %dx%d REQ %dx%d%s RDP %dx%d",
              g_display_width,
@@ -1123,7 +1480,7 @@ static void draw_status_overlay(SDL_Renderer *renderer,
              g_display_fallback_used ? " FB" : "",
              XBRDP_DESKTOP_WIDTH,
              XBRDP_DESKTOP_HEIGHT);
-    draw_overlay_text(renderer, 24, 44, line, 1);
+    overlay_draw_text(target, 24, 44, line, 1, text_color);
 
     snprintf(line, sizeof(line), "ENC %08lx AV%d P%d H%d I%d M%d B%dx%d",
              (unsigned long)g_video_diag.encoder_settings,
@@ -1134,52 +1491,52 @@ static void draw_status_overlay(SDL_Renderer *renderer,
              g_video_diag.mode_count,
              g_video_diag.best_width,
              g_video_diag.best_height);
-    draw_overlay_text(renderer, 24, 64, line, 1);
+    overlay_draw_text(target, 24, 64, line, 1, text_color);
 
     snprintf(line, sizeof(line), "PROBE %s SOCK %d TPKT %u",
              XbRdpProbeStatus_Name(probe->status),
              probe->socket_error,
              probe->tpkt_length);
-    draw_overlay_text(renderer, 24, 84, line, 1);
+    overlay_draw_text(target, 24, 84, line, 1, text_color);
 
     if (tls_attempted) {
         snprintf(line, sizeof(line), "TLS/MCS %s  TLSERR %d  SOCK %d",
                  XbRdpTlsStatus_Name(tls_mcs->status),
                  tls_mcs->tls_error,
                  tls_mcs->socket_error);
-        draw_overlay_text(renderer, 24, 104, line, 1);
+        overlay_draw_text(target, 24, 104, line, 1, text_color);
 
         snprintf(line, sizeof(line), "TLS 0x%04x CIPHER 0x%04x JOIN %u",
                  tls_mcs->tls_version,
                  tls_mcs->tls_cipher_suite,
                  tls_mcs->join_count);
-        draw_overlay_text(renderer, 24, 124, line, 1);
+        overlay_draw_text(target, 24, 124, line, 1, text_color);
 
         snprintf(line, sizeof(line), "LIC %s %dB ERR 0x%08lx ST 0x%08lx",
                  XbRdpServerPduKind_Name(tls_mcs->license_response.kind),
                  tls_mcs->license_response_len,
                  (unsigned long)tls_mcs->license_response.license_error_code,
                  (unsigned long)tls_mcs->license_response.license_state_transition);
-        draw_overlay_text(renderer, 24, 144, line, 1);
+        overlay_draw_text(target, 24, 144, line, 1, text_color);
 
         snprintf(line, sizeof(line), "DEMAND %dB SHARE 0x%08lx CONF %dB",
                  tls_mcs->demand_active_len,
                  (unsigned long)tls_mcs->demand_active.share_id,
                  tls_mcs->confirm_active_len);
-        draw_overlay_text(renderer, 24, 164, line, 1);
+        overlay_draw_text(target, 24, 164, line, 1, text_color);
 
         snprintf(line, sizeof(line), "SERVER %s %dB ACT %d TYPE2 0x%02x",
                  XbRdpServerPduKind_Name(tls_mcs->server_response.kind),
                  tls_mcs->server_response_len,
                  tls_mcs->activation_response_count,
                  tls_mcs->server_response.data_pdu_type2);
-        draw_overlay_text(renderer, 24, 184, line, 1);
+        overlay_draw_text(target, 24, 184, line, 1, text_color);
 
         snprintf(line, sizeof(line), "LIVE %d UPDATE %d INPUT %d",
                  tls_mcs->live_pdu_count,
                  tls_mcs->update_pdu_count,
                  tls_mcs->input_event_count);
-        draw_overlay_text(renderer, 24, 204, line, 1);
+        overlay_draw_text(target, 24, 204, line, 1, text_color);
 
         snprintf(line, sizeof(line), "USB K%d M%d C%d R%lu E%lu SPD %d ERR %d",
                  XbRdpUsbInput_KeyboardCount(usb_input),
@@ -1189,14 +1546,14 @@ static void draw_status_overlay(SDL_Renderer *renderer,
                  XbRdpUsbInput_EventCount(usb_input),
                  XbRdpUsbInput_MouseSpeedPercent(usb_input),
                  XbRdpUsbInput_LastError(usb_input));
-        draw_overlay_text(renderer, 24, 224, line, 1);
+        overlay_draw_text(target, 24, 224, line, 1, text_color);
 
         snprintf(line, sizeof(line), "PAD R%lu E%lu SPD %d PTR %d",
                  XbRdpUsbInput_ControllerReportCount(usb_input),
                  XbRdpUsbInput_ControllerEventCount(usb_input),
                  XbRdpUsbInput_ControllerSpeedPercent(usb_input),
                  tls_mcs->pointer_update_count);
-        draw_overlay_text(renderer, 24, 244, line, 1);
+        overlay_draw_text(target, 24, 244, line, 1, text_color);
 
         snprintf(line, sizeof(line), "BMP %u U%u C%u %ubpp FP %02x/%02x",
                  tls_mcs->server_response.bitmap_rect_count,
@@ -1205,7 +1562,7 @@ static void draw_status_overlay(SDL_Renderer *renderer,
                  tls_mcs->server_response.bitmap_first_bpp,
                  tls_mcs->server_response.fastpath_update_header,
                  tls_mcs->server_response.fastpath_compression_flags);
-        draw_overlay_text(renderer, 24, 264, line, 1);
+        overlay_draw_text(target, 24, 264, line, 1, text_color);
 
         snprintf(line, sizeof(line), "PTR T%u V%u C%u I%u K%u H%u M%u %ux%u",
                  tls_mcs->pointer_response.pointer_update_type,
@@ -1217,9 +1574,9 @@ static void draw_status_overlay(SDL_Renderer *renderer,
                  tls_mcs->pointer_cache_miss_count,
                  tls_mcs->active_pointer != NULL ? tls_mcs->active_pointer->width : 0,
                  tls_mcs->active_pointer != NULL ? tls_mcs->active_pointer->height : 0);
-        draw_overlay_text(renderer, 24, 284, line, 1);
+        overlay_draw_text(target, 24, 284, line, 1, text_color);
     } else {
-        draw_overlay_text(renderer, 24, 104, "TLS/MCS not attempted", 1);
+        overlay_draw_text(target, 24, 104, "TLS/MCS not attempted", 1, text_color);
         snprintf(line, sizeof(line), "USB K%d M%d C%d R%lu E%lu SPD %d ERR %d",
                  XbRdpUsbInput_KeyboardCount(usb_input),
                  XbRdpUsbInput_MouseCount(usb_input),
@@ -1228,29 +1585,25 @@ static void draw_status_overlay(SDL_Renderer *renderer,
                  XbRdpUsbInput_EventCount(usb_input),
                  XbRdpUsbInput_MouseSpeedPercent(usb_input),
                  XbRdpUsbInput_LastError(usb_input));
-        draw_overlay_text(renderer, 24, 124, line, 1);
+        overlay_draw_text(target, 24, 124, line, 1, text_color);
     }
 }
 
-static void draw_minimal_overlay(SDL_Renderer *renderer,
+static void draw_minimal_overlay(XbRdpOverlayTarget *target,
                                  const XbRdpTlsMcsResult *tls_mcs,
                                  bool tls_attempted,
                                  int net_status,
                                  const XbRdpUsbInputState *usb_input)
 {
     char line[128];
-    SDL_Rect panel = { 8, 8, 432, 56 };
+    uint32_t text_color = 0x00ffffffu;
 
-    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
-    SDL_RenderFillRect(renderer, &panel);
-
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    overlay_fill_rect(target, 8, 8, 432, 56, 0x00000000u, 160);
     snprintf(line, sizeof(line), "NET %d %s IP %s",
              net_status,
              session_state_name(tls_mcs, tls_attempted),
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
-    draw_overlay_text(renderer, 16, 16, line, 1);
+    overlay_draw_text(target, 16, 16, line, 1, text_color);
 
     snprintf(line, sizeof(line), "UPD %d P%d IN %d  K%d M%d C%d S%d/P%d",
              tls_mcs != NULL ? tls_mcs->update_pdu_count : 0,
@@ -1261,10 +1614,10 @@ static void draw_minimal_overlay(SDL_Renderer *renderer,
              XbRdpUsbInput_ControllerCount(usb_input),
              XbRdpUsbInput_MouseSpeedPercent(usb_input),
              XbRdpUsbInput_ControllerSpeedPercent(usb_input));
-    draw_overlay_text(renderer, 16, 36, line, 1);
+    overlay_draw_text(target, 16, 36, line, 1, text_color);
 }
 
-static void draw_perf_overlay(SDL_Renderer *renderer,
+static void draw_perf_overlay(XbRdpOverlayTarget *target,
                               const XbRdpTlsMcsResult *tls_mcs,
                               bool tls_attempted,
                               int net_status,
@@ -1272,20 +1625,16 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
                               const XbRdpPerfStats *perf)
 {
     char line[128];
-    SDL_Rect panel = { 8, 8, 616, 276 };
+    uint32_t text_color = 0x00ffffffu;
 
-    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
-    SDL_RenderFillRect(renderer, &panel);
-
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    overlay_fill_rect(target, 8, 8, 616, 276, 0x00000000u, 170);
     snprintf(line, sizeof(line), "NET %d %s IP %s  %dx%d",
              net_status,
              session_state_name(tls_mcs, tls_attempted),
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)),
              g_display_width,
              g_display_height);
-    draw_overlay_text(renderer, 16, 16, line, 1);
+    overlay_draw_text(target, 16, 16, line, 1, text_color);
 
     snprintf(line, sizeof(line), "RATE U%d/s R%d/s KB%d/s PTR%d/s IN%d/s",
              perf != NULL ? perf->update_per_sec : 0,
@@ -1293,7 +1642,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              perf != NULL ? perf->bitmap_kb_per_sec : 0,
              perf != NULL ? perf->pointer_per_sec : 0,
              perf != NULL ? perf->input_per_sec : 0);
-    draw_overlay_text(renderer, 16, 36, line, 1);
+    overlay_draw_text(target, 16, 36, line, 1, text_color);
 
     snprintf(line, sizeof(line), "TOTAL LIVE %d UPD %d RECT %lu KB %lu IN %d",
              tls_mcs != NULL ? tls_mcs->live_pdu_count : 0,
@@ -1301,7 +1650,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              perf != NULL ? perf->bitmap_rect_total : 0,
              perf != NULL ? perf->bitmap_byte_total / 1024u : 0,
              tls_mcs != NULL ? tls_mcs->input_event_count : 0);
-    draw_overlay_text(renderer, 16, 56, line, 1);
+    overlay_draw_text(target, 16, 56, line, 1, text_color);
 
     snprintf(line, sizeof(line), "CUR PTR%d T%u C%u I%u K%u H%u M%u %ux%u",
              tls_mcs != NULL ? tls_mcs->pointer_update_count : 0,
@@ -1316,7 +1665,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
                  tls_mcs->active_pointer->width : 0,
              tls_mcs != NULL && tls_mcs->active_pointer != NULL ?
                  tls_mcs->active_pointer->height : 0);
-    draw_overlay_text(renderer, 16, 76, line, 1);
+    overlay_draw_text(target, 16, 76, line, 1, text_color);
 
     snprintf(line, sizeof(line), "USB K%d M%d C%d R%lu E%lu MSPD %d CSPD %d",
              XbRdpUsbInput_KeyboardCount(usb_input),
@@ -1326,7 +1675,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              XbRdpUsbInput_EventCount(usb_input),
              XbRdpUsbInput_MouseSpeedPercent(usb_input),
              XbRdpUsbInput_ControllerSpeedPercent(usb_input));
-    draw_overlay_text(renderer, 16, 96, line, 1);
+    overlay_draw_text(target, 16, 96, line, 1, text_color);
 
     snprintf(line, sizeof(line), "BMP LAST %u RECT U%u C%u %ubpp %dB FP %02x/%02x",
              perf != NULL ? perf->last_bitmap_response.bitmap_rect_count : 0,
@@ -1336,7 +1685,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              perf != NULL ? perf->last_bitmap_response_len : 0,
              perf != NULL ? perf->last_bitmap_response.fastpath_update_header : 0,
              perf != NULL ? perf->last_bitmap_response.fastpath_compression_flags : 0);
-    draw_overlay_text(renderer, 16, 116, line, 1);
+    overlay_draw_text(target, 16, 116, line, 1, text_color);
 
     snprintf(line, sizeof(line), "UPL %c %dx%d R%lu F%lu",
              perf != NULL && perf->last_upload_full ? 'F' : 'R',
@@ -1344,7 +1693,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              perf != NULL ? perf->last_upload_height : 0,
              perf != NULL ? perf->texture_rect_upload_count : 0,
              perf != NULL ? perf->texture_full_upload_count : 0);
-    draw_overlay_text(renderer, 16, 136, line, 1);
+    overlay_draw_text(target, 16, 136, line, 1, text_color);
 
     snprintf(line, sizeof(line), "TIM T%d P%d D%d U%d G%d O%d V%d",
              perf != NULL ? perf->read_ms_per_sec : 0,
@@ -1354,7 +1703,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              perf != NULL ? perf->render_ms_per_sec : 0,
              perf != NULL ? perf->overlay_ms_per_sec : 0,
              perf != NULL ? perf->present_ms_per_sec : 0);
-    draw_overlay_text(renderer, 16, 156, line, 1);
+    overlay_draw_text(target, 16, 156, line, 1, text_color);
 
     snprintf(line, sizeof(line), "LAST T/P/D/U/G/O/V %d/%d/%d/%d/%d/%d/%dms",
              perf != NULL ? perf->last_read_ms : 0,
@@ -1364,7 +1713,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              perf != NULL ? perf->last_render_ms : 0,
              perf != NULL ? perf->last_overlay_ms : 0,
              perf != NULL ? perf->last_present_ms : 0);
-    draw_overlay_text(renderer, 16, 176, line, 1);
+    overlay_draw_text(target, 16, 176, line, 1, text_color);
 
     snprintf(line,
              sizeof(line),
@@ -1381,7 +1730,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              direct_present_supported() ? 'Y' : 'N',
              perf != NULL ? perf->read_budget_break_count : 0,
              perf != NULL ? perf->current_read_budget_ms : 0);
-    draw_overlay_text(renderer, 16, 196, line, 1);
+    overlay_draw_text(target, 16, 196, line, 1, text_color);
 
     snprintf(line, sizeof(line), "UPD LAST %s %dB T2 %02x FP %02x/%02x",
              tls_mcs != NULL ? XbRdpServerPduKind_Name(tls_mcs->server_response.kind)
@@ -1390,7 +1739,7 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              tls_mcs != NULL ? tls_mcs->server_response.data_pdu_type2 : 0,
              tls_mcs != NULL ? tls_mcs->server_response.fastpath_update_header : 0,
              tls_mcs != NULL ? tls_mcs->server_response.fastpath_compression_flags : 0);
-    draw_overlay_text(renderer, 16, 216, line, 1);
+    overlay_draw_text(target, 16, 216, line, 1, text_color);
 
     snprintf(line, sizeof(line), "MODE REQ %dx%d RDP %dx%d%s",
              g_display_requested_width,
@@ -1398,10 +1747,10 @@ static void draw_perf_overlay(SDL_Renderer *renderer,
              XBRDP_DESKTOP_WIDTH,
              XBRDP_DESKTOP_HEIGHT,
              g_display_fallback_used ? " FALLBACK" : "");
-    draw_overlay_text(renderer, 16, 236, line, 1);
+    overlay_draw_text(target, 16, 236, line, 1, text_color);
 }
 
-static void draw_overlay_content(SDL_Renderer *renderer,
+static void draw_overlay_content(XbRdpOverlayTarget *target,
                                  XbRdpOverlayMode mode,
                                  const XbRdpProbeResult *probe,
                                  const XbRdpTlsMcsResult *tls_mcs,
@@ -1411,11 +1760,11 @@ static void draw_overlay_content(SDL_Renderer *renderer,
                                  const XbRdpPerfStats *perf)
 {
     if (mode == XBRDP_OVERLAY_FULL) {
-        draw_status_overlay(renderer, probe, tls_mcs, tls_attempted, net_status, usb_input);
+        draw_status_overlay(target, probe, tls_mcs, tls_attempted, net_status, usb_input);
     } else if (mode == XBRDP_OVERLAY_PERF) {
-        draw_perf_overlay(renderer, tls_mcs, tls_attempted, net_status, usb_input, perf);
+        draw_perf_overlay(target, tls_mcs, tls_attempted, net_status, usb_input, perf);
     } else if (mode == XBRDP_OVERLAY_MINIMAL) {
-        draw_minimal_overlay(renderer, tls_mcs, tls_attempted, net_status, usb_input);
+        draw_minimal_overlay(target, tls_mcs, tls_attempted, net_status, usb_input);
     }
 }
 
@@ -1481,13 +1830,17 @@ static void draw_overlay(SDL_Renderer *renderer,
                          unsigned int tick)
 {
     bool refresh;
+    XbRdpOverlayTarget target;
 
     if (mode == XBRDP_OVERLAY_HIDDEN) {
         return;
     }
 
+    memset(&target, 0, sizeof(target));
+    target.renderer = renderer;
+
     if (cache == NULL || cache->texture == NULL) {
-        draw_overlay_content(renderer, mode, probe, tls_mcs, tls_attempted,
+        draw_overlay_content(&target, mode, probe, tls_mcs, tls_attempted,
                              net_status, usb_input, perf);
         return;
     }
@@ -1497,7 +1850,7 @@ static void draw_overlay(SDL_Renderer *renderer,
               tick - cache->last_update_tick >= XBRDP_OVERLAY_REFRESH_MS;
     if (refresh) {
         if (SDL_SetRenderTarget(renderer, cache->texture) != 0) {
-            draw_overlay_content(renderer, mode, probe, tls_mcs, tls_attempted,
+            draw_overlay_content(&target, mode, probe, tls_mcs, tls_attempted,
                                  net_status, usb_input, perf);
             return;
         }
@@ -1506,7 +1859,7 @@ static void draw_overlay(SDL_Renderer *renderer,
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
         SDL_RenderClear(renderer);
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-        draw_overlay_content(renderer, mode, probe, tls_mcs, tls_attempted,
+        draw_overlay_content(&target, mode, probe, tls_mcs, tls_attempted,
                              net_status, usb_input, perf);
         SDL_SetRenderTarget(renderer, NULL);
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -1729,6 +2082,7 @@ int main(void)
         log_tls_mcs_result(&tls_mcs);
         if (session != NULL) {
             memset(rdp_framebuffer, 0, sizeof(rdp_framebuffer));
+            memset(direct_framebuffer, 0, sizeof(direct_framebuffer));
             XbRdp_SessionSetFramebuffer(session,
                                         rdp_framebuffer,
                                         XBRDP_FB_WIDTH,
@@ -1773,15 +2127,18 @@ int main(void)
     int last_render_pointer_y = -1;
     int last_render_pointer_update_count = -1;
     XbRdpOverlayMode last_render_overlay_mode = XBRDP_OVERLAY_HIDDEN;
+    unsigned int last_direct_overlay_tick = 0;
     XbRdpDirectCursorState direct_cursor;
     memset(&direct_cursor, 0, sizeof(direct_cursor));
     while (1) {
         unsigned int tick = SDL_GetTicks();
         bool force_full_upload = false;
         bool texture_changed = false;
+        bool texture_needs_fallback_upload = false;
         bool pointer_changed = false;
         bool overlay_changed = false;
         bool should_render = false;
+        bool direct_candidate = false;
         XbRdpDirtyRect upload_rect;
         SDL_Event e;
         int input_count_before = tls_mcs.input_event_count;
@@ -1851,41 +2208,17 @@ int main(void)
             }
         }
         perf_stats_sample(&perf_stats, &tls_mcs, tick);
+        direct_candidate = framebuffer_has_remote && direct_present_supported();
 
         if (framebuffer_has_remote && framebuffer_dirty) {
-            if (!force_full_upload && upload_rect.valid) {
-                SDL_Rect src_rect = {
-                    upload_rect.left,
-                    upload_rect.top,
-                    upload_rect.right - upload_rect.left + 1,
-                    upload_rect.bottom - upload_rect.top + 1
-                };
-                const uint32_t *pixels = rdp_framebuffer +
-                                         upload_rect.top * XBRDP_FB_WIDTH +
-                                         upload_rect.left;
-                unsigned int upload_start = SDL_GetTicks();
-                SDL_UpdateTexture(texture,
-                                  &src_rect,
-                                  pixels,
-                                  XBRDP_FB_WIDTH * (int)sizeof(uint32_t));
-                perf_stats_note_texture_upload(&perf_stats,
-                                               false,
-                                               src_rect.w,
-                                               src_rect.h,
-                                               SDL_GetTicks() - upload_start);
+            if (direct_candidate) {
+                texture_needs_fallback_upload = true;
                 texture_changed = true;
             } else {
-                unsigned int upload_start = SDL_GetTicks();
-                SDL_UpdateTexture(texture,
-                                  NULL,
-                                  rdp_framebuffer,
-                                  XBRDP_FB_WIDTH * (int)sizeof(uint32_t));
-                perf_stats_note_texture_upload(&perf_stats,
-                                               true,
-                                               XBRDP_FB_WIDTH,
-                                               XBRDP_FB_HEIGHT,
-                                               SDL_GetTicks() - upload_start);
-                texture_changed = true;
+                texture_changed = upload_framebuffer_texture(texture,
+                                                             &upload_rect,
+                                                             force_full_upload,
+                                                             &perf_stats);
             }
             framebuffer_dirty = false;
         } else if (!framebuffer_has_remote) {
@@ -1908,44 +2241,77 @@ int main(void)
         pointer_changed = pointer_x != last_render_pointer_x ||
                           pointer_y != last_render_pointer_y ||
                           tls_mcs.pointer_update_count != last_render_pointer_update_count;
-        overlay_changed = overlay_mode != last_render_overlay_mode ||
-                          overlay_needs_render(&overlay_cache, overlay_mode, tick);
+        if (direct_candidate) {
+            overlay_changed = overlay_mode != last_render_overlay_mode ||
+                              (overlay_mode != XBRDP_OVERLAY_HIDDEN &&
+                               tick - last_direct_overlay_tick >= XBRDP_OVERLAY_REFRESH_MS);
+        } else {
+            overlay_changed = overlay_mode != last_render_overlay_mode ||
+                              overlay_needs_render(&overlay_cache, overlay_mode, tick);
+        }
         should_render = texture_changed || pointer_changed || overlay_changed;
 
         if (!should_render) {
             perf_stats_note_render_skip(&perf_stats);
-            if (overlay_mode == XBRDP_OVERLAY_HIDDEN && framebuffer_has_remote) {
+            if (direct_candidate) {
                 perf_stats_note_direct_idle_skip(&perf_stats);
             }
             SDL_Delay(XBRDP_IDLE_RENDER_DELAY_MS);
             continue;
         }
 
-        if (overlay_mode == XBRDP_OVERLAY_HIDDEN && framebuffer_has_remote) {
+        if (direct_candidate) {
             bool full_direct = force_full_upload ||
-                               last_render_overlay_mode != XBRDP_OVERLAY_HIDDEN;
+                               last_render_overlay_mode != overlay_mode;
             int direct_fail_reason = 0;
+            unsigned int direct_overlay_elapsed = 0;
             unsigned int direct_start = SDL_GetTicks();
             perf_stats_note_direct_attempt(&perf_stats);
             if (direct_present_frame(&upload_rect,
                                      full_direct,
                                      pointer_changed,
+                                     overlay_changed,
+                                     overlay_mode,
+                                     &probe,
+                                     &tls_mcs,
+                                     tls_attempted,
+                                     net_status,
+                                     &usb_input,
+                                     &perf_stats,
                                      tls_mcs.active_pointer,
                                      pointer_x,
                                      pointer_y,
                                      &direct_cursor,
-                                     &direct_fail_reason)) {
+                                     &direct_fail_reason,
+                                     &direct_overlay_elapsed)) {
                 unsigned int direct_elapsed = SDL_GetTicks() - direct_start;
-                perf_stats_note_render(&perf_stats, direct_elapsed, 0, direct_elapsed);
+                perf_stats_note_render(&perf_stats,
+                                       direct_elapsed,
+                                       direct_overlay_elapsed,
+                                       direct_elapsed);
                 perf_stats_note_direct_present(&perf_stats, direct_elapsed);
                 last_render_pointer_x = pointer_x;
                 last_render_pointer_y = pointer_y;
                 last_render_pointer_update_count = tls_mcs.pointer_update_count;
                 last_render_overlay_mode = overlay_mode;
+                if (overlay_mode != XBRDP_OVERLAY_HIDDEN) {
+                    last_direct_overlay_tick = tick;
+                }
                 SDL_Delay(16);
                 continue;
             }
             perf_stats_note_direct_fail(&perf_stats, direct_fail_reason);
+            if (texture_needs_fallback_upload) {
+                texture_changed = upload_framebuffer_texture(texture,
+                                                             &upload_rect,
+                                                             force_full_upload,
+                                                             &perf_stats);
+            } else if (framebuffer_has_remote) {
+                texture_changed = upload_framebuffer_texture(texture,
+                                                             NULL,
+                                                             true,
+                                                             &perf_stats);
+            }
         } else {
             direct_cursor.valid = false;
         }
