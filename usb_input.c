@@ -13,13 +13,17 @@ enum {
     XBRDP_HID_BOOT_KEYBOARD = 1,
     XBRDP_HID_BOOT_MOUSE = 2,
     XBRDP_HID_BOOT_PROTOCOL = 0,
+    XBRDP_USB_USAGE_F5 = 62,
+    XBRDP_USB_USAGE_F6 = 63,
     XBRDP_USB_USAGE_F9 = 66,
     XBRDP_USB_USAGE_F10 = 67,
     XBRDP_USB_USAGE_F11 = 68,
     XBRDP_USB_USAGE_F12 = 69,
     XBRDP_USB_USAGE_ENTER = 40,
     XBRDP_USB_USAGE_ESCAPE = 41,
-    XBRDP_USB_USAGE_SPACE = 44
+    XBRDP_USB_USAGE_SPACE = 44,
+    XBRDP_USB_USAGE_ARROW_DOWN = 81,
+    XBRDP_USB_USAGE_ARROW_UP = 82
 };
 
 enum {
@@ -314,6 +318,14 @@ static void send_keyboard_usage(XbRdpSession *session,
                 state->menu_accept_requested = true;
             } else if (usage == XBRDP_USB_USAGE_ESCAPE) {
                 state->menu_back_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_ARROW_UP) {
+                --state->menu_move_delta;
+            } else if (usage == XBRDP_USB_USAGE_ARROW_DOWN) {
+                ++state->menu_move_delta;
+            } else if (usage == XBRDP_USB_USAGE_F5) {
+                state->menu_save_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_F6) {
+                state->menu_reload_requested = true;
             }
         }
         return;
@@ -580,6 +592,14 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
         if ((changed & XBRDP_XID_BUTTON_B) != 0 &&
             (buttons & XBRDP_XID_BUTTON_B) != 0) {
             slot->owner->menu_back_requested = true;
+        }
+        if ((changed & XBRDP_XID_BUTTON_DPAD_UP) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_DPAD_UP) != 0) {
+            --slot->owner->menu_move_delta;
+        }
+        if ((changed & XBRDP_XID_BUTTON_DPAD_DOWN) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_DPAD_DOWN) != 0) {
+            ++slot->owner->menu_move_delta;
         }
     }
 
@@ -921,6 +941,42 @@ bool XbRdpUsbInput_TakeMenuBack(XbRdpUsbInputState *state)
     }
     requested = state->menu_back_requested;
     state->menu_back_requested = false;
+    return requested;
+}
+
+int XbRdpUsbInput_TakeMenuMove(XbRdpUsbInputState *state)
+{
+    int delta;
+
+    if (state == 0) {
+        return 0;
+    }
+    delta = state->menu_move_delta;
+    state->menu_move_delta = 0;
+    return delta;
+}
+
+bool XbRdpUsbInput_TakeMenuSave(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_save_requested;
+    state->menu_save_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuReload(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_reload_requested;
+    state->menu_reload_requested = false;
     return requested;
 }
 

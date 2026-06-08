@@ -5,8 +5,10 @@
 #include <nxdk/net.h>
 #include <SDL.h>
 #include <stdbool.h>
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 
@@ -22,8 +24,17 @@ extern struct netif *g_pnetif;
 enum {
     XBRDP_FB_WIDTH = XBRDP_DESKTOP_WIDTH,
     XBRDP_FB_HEIGHT = XBRDP_DESKTOP_HEIGHT,
-    XBRDP_DIRTY_RECT_LIST_MAX = 128
+    XBRDP_DIRTY_RECT_LIST_MAX = 128,
+    XBRDP_PROFILE_MAX = 8
 };
+
+#ifndef XBRDP_PROFILE_PATH
+#define XBRDP_PROFILE_PATH "E:\\xbrdp_profiles.ini"
+#endif
+
+#ifndef XBRDP_PROFILE_FALLBACK_PATH
+#define XBRDP_PROFILE_FALLBACK_PATH "D:\\xbrdp_profiles.ini"
+#endif
 
 typedef enum XbRdpOverlayMode {
     XBRDP_OVERLAY_FULL = 0,
@@ -579,6 +590,228 @@ static void profile_init_default(XbRdpConnectionProfile *profile)
     profile->negotiation_protocols = XBRDP_NEGOTIATION_PROTOCOLS;
 }
 
+static void profile_init_blank(XbRdpConnectionProfile *profile, const char *name)
+{
+    if (profile == NULL) {
+        return;
+    }
+
+    memset(profile, 0, sizeof(*profile));
+    profile_copy_text(profile->name, sizeof(profile->name), name);
+    profile->port = XBRDP_SERVER_PORT;
+    profile->negotiation_protocols = XBRDP_NEGOTIATION_PROTOCOLS;
+}
+
+static char *profile_trim(char *text)
+{
+    char *end;
+
+    if (text == NULL) {
+        return NULL;
+    }
+    while (*text != '\0' && isspace((unsigned char)*text)) {
+        ++text;
+    }
+    end = text + strlen(text);
+    while (end > text && isspace((unsigned char)end[-1])) {
+        --end;
+    }
+    *end = '\0';
+    return text;
+}
+
+static bool profile_is_usable(const XbRdpConnectionProfile *profile)
+{
+    return profile != NULL &&
+           profile->host[0] != '\0' &&
+           profile->port > 0 &&
+           profile->port <= 65535;
+}
+
+static bool profile_store_append(XbRdpConnectionProfile *profiles,
+                                 int max_profiles,
+                                 int *profile_count,
+                                 const XbRdpConnectionProfile *profile)
+{
+    if (profiles == NULL ||
+        profile_count == NULL ||
+        profile == NULL ||
+        *profile_count >= max_profiles ||
+        !profile_is_usable(profile)) {
+        return false;
+    }
+
+    profiles[*profile_count] = *profile;
+    ++(*profile_count);
+    return true;
+}
+
+static bool profile_store_load_path(const char *path,
+                                    XbRdpConnectionProfile *profiles,
+                                    int max_profiles,
+                                    int *profile_count)
+{
+    FILE *file;
+    char line[192];
+    XbRdpConnectionProfile current;
+    bool have_current = false;
+    int count = 0;
+
+    if (path == NULL || profiles == NULL || profile_count == NULL) {
+        return false;
+    }
+
+    file = fopen(path, "r");
+    if (file == NULL) {
+        return false;
+    }
+
+    while (fgets(line, sizeof(line), file) != NULL) {
+        char *text = profile_trim(line);
+        char *equals;
+        char *key;
+        char *value;
+
+        if (text == NULL || text[0] == '\0' || text[0] == '#' || text[0] == ';') {
+            continue;
+        }
+
+        if (strcmp(text, "[profile]") == 0) {
+            if (have_current) {
+                profile_store_append(profiles, max_profiles, &count, &current);
+            }
+            profile_init_blank(&current, "Profile");
+            have_current = true;
+            continue;
+        }
+
+        if (!have_current) {
+            continue;
+        }
+
+        equals = strchr(text, '=');
+        if (equals == NULL) {
+            continue;
+        }
+        *equals = '\0';
+        key = profile_trim(text);
+        value = profile_trim(equals + 1);
+        if (key == NULL || value == NULL) {
+            continue;
+        }
+
+        if (strcmp(key, "name") == 0) {
+            profile_copy_text(current.name, sizeof(current.name), value);
+        } else if (strcmp(key, "host") == 0) {
+            profile_copy_text(current.host, sizeof(current.host), value);
+        } else if (strcmp(key, "port") == 0) {
+            current.port = atoi(value);
+        } else if (strcmp(key, "domain") == 0) {
+            profile_copy_text(current.domain, sizeof(current.domain), value);
+        } else if (strcmp(key, "username") == 0) {
+            profile_copy_text(current.username, sizeof(current.username), value);
+        } else if (strcmp(key, "password") == 0) {
+            profile_copy_text(current.password, sizeof(current.password), value);
+        } else if (strcmp(key, "protocols") == 0) {
+            current.negotiation_protocols = (uint32_t)strtoul(value, NULL, 0);
+        }
+    }
+
+    if (have_current) {
+        profile_store_append(profiles, max_profiles, &count, &current);
+    }
+
+    fclose(file);
+    *profile_count = count;
+    return count > 0;
+}
+
+static bool profile_store_save_path(const char *path,
+                                    const XbRdpConnectionProfile *profiles,
+                                    int profile_count)
+{
+    FILE *file;
+
+    if (path == NULL || profiles == NULL || profile_count <= 0) {
+        return false;
+    }
+
+    file = fopen(path, "w");
+    if (file == NULL) {
+        return false;
+    }
+
+    fprintf(file, "# OGXB RDP profiles v1\n");
+    for (int i = 0; i < profile_count; ++i) {
+        fprintf(file, "\n[profile]\n");
+        fprintf(file, "name=%s\n", profiles[i].name);
+        fprintf(file, "host=%s\n", profiles[i].host);
+        fprintf(file, "port=%d\n", profiles[i].port);
+        fprintf(file, "domain=%s\n", profiles[i].domain);
+        fprintf(file, "username=%s\n", profiles[i].username);
+        fprintf(file, "password=%s\n", profiles[i].password);
+        fprintf(file, "protocols=0x%08lx\n",
+                (unsigned long)profiles[i].negotiation_protocols);
+    }
+
+    fclose(file);
+    return true;
+}
+
+static bool profile_store_load(XbRdpConnectionProfile *profiles,
+                               int max_profiles,
+                               int *profile_count,
+                               char *message,
+                               size_t message_size)
+{
+    if (profile_store_load_path(XBRDP_PROFILE_PATH,
+                                profiles,
+                                max_profiles,
+                                profile_count)) {
+        snprintf(message, message_size, "Loaded profiles from E:");
+        return true;
+    }
+
+    if (profile_store_load_path(XBRDP_PROFILE_FALLBACK_PATH,
+                                profiles,
+                                max_profiles,
+                                profile_count)) {
+        snprintf(message, message_size, "Loaded fallback profiles from D:");
+        return true;
+    }
+
+    if (profile_count != NULL) {
+        *profile_count = 1;
+    }
+    profile_init_default(&profiles[0]);
+    if (profile_store_save_path(XBRDP_PROFILE_PATH, profiles, 1)) {
+        snprintf(message, message_size, "Seeded E:\\xbrdp_profiles.ini");
+    } else {
+        snprintf(message, message_size, "Using built-in default profile");
+    }
+    return false;
+}
+
+static void profile_move_selection(int *selected_profile,
+                                   int profile_count,
+                                   int delta)
+{
+    int selected;
+
+    if (selected_profile == NULL || profile_count <= 0 || delta == 0) {
+        return;
+    }
+
+    selected = *selected_profile + delta;
+    while (selected < 0) {
+        selected += profile_count;
+    }
+    while (selected >= profile_count) {
+        selected -= profile_count;
+    }
+    *selected_profile = selected;
+}
+
 static const char *app_state_name(XbRdpAppState state)
 {
     switch (state) {
@@ -969,14 +1202,40 @@ static bool local_button_hit(int display_x,
 
 static bool handle_menu_event(const SDL_Event *e,
                               XbRdpAppState *app_state,
-                              bool *connect_requested)
+                              bool *connect_requested,
+                              int *menu_move_delta,
+                              bool *save_requested,
+                              bool *reload_requested)
 {
-    if (e == NULL || app_state == NULL || connect_requested == NULL) {
+    if (e == NULL ||
+        app_state == NULL ||
+        connect_requested == NULL ||
+        menu_move_delta == NULL ||
+        save_requested == NULL ||
+        reload_requested == NULL) {
         return false;
     }
 
     if (e->type == SDL_KEYDOWN && e->key.repeat == 0) {
         SDL_Scancode scancode = e->key.keysym.scancode;
+        if (*app_state == XBRDP_APP_PROFILE_MENU) {
+            if (scancode == SDL_SCANCODE_UP) {
+                *menu_move_delta = -1;
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_DOWN) {
+                *menu_move_delta = 1;
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_F5) {
+                *save_requested = true;
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_F6) {
+                *reload_requested = true;
+                return true;
+            }
+        }
         if (scancode == SDL_SCANCODE_RETURN ||
             scancode == SDL_SCANCODE_KP_ENTER ||
             scancode == SDL_SCANCODE_SPACE) {
@@ -997,7 +1256,7 @@ static bool handle_menu_event(const SDL_Event *e,
         e->button.button == SDL_BUTTON_LEFT &&
         (*app_state == XBRDP_APP_PROFILE_MENU ||
          *app_state == XBRDP_APP_DISCONNECTED) &&
-        local_button_hit(e->button.x, e->button.y, 72, 324, 148, 24)) {
+        local_button_hit(e->button.x, e->button.y, 72, 400, 148, 24)) {
         *connect_requested = true;
         return true;
     }
@@ -1153,7 +1412,10 @@ static void fill_planning_texture(SDL_Texture *texture,
                                   unsigned int frame,
                                   XbRdpProbeStatus status,
                                   XbRdpAppState app_state,
-                                  const XbRdpConnectionProfile *profile,
+                                  const XbRdpConnectionProfile *profiles,
+                                  int profile_count,
+                                  int selected_profile,
+                                  const char *menu_message,
                                   int net_status,
                                   const XbRdpTlsMcsResult *tls_mcs,
                                   bool tls_attempted,
@@ -1166,8 +1428,16 @@ static void fill_planning_texture(SDL_Texture *texture,
     uint32_t base = status_base_color(color_status);
     char line[128];
     char network_line[128];
+    const XbRdpConnectionProfile *profile = NULL;
     int pitch_pixels;
     int progress_x;
+
+    if (profiles != NULL && profile_count > 0) {
+        if (selected_profile < 0 || selected_profile >= profile_count) {
+            selected_profile = 0;
+        }
+        profile = &profiles[selected_profile];
+    }
 
     if (SDL_LockTexture(texture, NULL, &pixels, &pitch) != 0) {
         return;
@@ -1199,9 +1469,9 @@ static void fill_planning_texture(SDL_Texture *texture,
                       1, 0xFFb7c8bdu);
 
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                      48, 160, width - 96, 200, 0xFF10161cu);
+                      48, 160, width - 96, 272, 0xFF10161cu);
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                      48, 160, 8, 200,
+                      48, 160, 8, 272,
                       color_status == XBRDP_PROBE_OK ? 0xFF5aa06au : 0xFFb58a4au);
 
 #if XBRDP_NET_USE_STATIC
@@ -1212,76 +1482,122 @@ static void fill_planning_texture(SDL_Texture *texture,
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
 #endif
     if (app_state == XBRDP_APP_PROFILE_MENU) {
-        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                          72, 184, width - 144, 28, 0xFF1b2932u);
-        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                          72, 184, 4, 28, 0xFF84c98au);
-        snprintf(line, sizeof(line), "Profile   %s",
-                 profile != NULL ? profile->name : "Default");
+        int first_profile = selected_profile - 1;
+        if (first_profile < 0) {
+            first_profile = 0;
+        }
+        if (first_profile + 3 > profile_count) {
+            first_profile = profile_count - 3;
+        }
+        if (first_profile < 0) {
+            first_profile = 0;
+        }
+
+        snprintf(line, sizeof(line), "Profiles  %d/%d",
+                 selected_profile + 1,
+                 profile_count);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 190, line, 1, 0xFFf4f7f2u);
+                          72, 184, line, 1, 0xFFf4f7f2u);
+
+        for (int i = 0; i < 3 && first_profile + i < profile_count; ++i) {
+            int index = first_profile + i;
+            int row_y = 208 + i * 24;
+            uint32_t text_color = 0xFFc7d5ceu;
+            if (index == selected_profile) {
+                texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                                  72, row_y - 2, width - 144, 22, 0xFF1b2932u);
+                texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                                  72, row_y - 2, 4, 22, 0xFF84c98au);
+                text_color = 0xFFf4f7f2u;
+            }
+            snprintf(line, sizeof(line), "%c %-24s %s:%d",
+                     index == selected_profile ? '>' : ' ',
+                     profiles[index].name,
+                     profiles[index].host,
+                     profiles[index].port);
+            texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                              88, row_y, line, 1, text_color);
+        }
+
+        if (profile_count == 0) {
+            texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                              88, 208, "No profiles found", 1, 0xFFf4f7f2u);
+        }
     } else {
         snprintf(line, sizeof(line), "State     %s", app_state_name(app_state));
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 184, line, 1, 0xFFf4f7f2u);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 208, width - 144, 28, 0xFF1b2932u);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 208, 4, 28, 0xFF84c98au);
+        snprintf(line, sizeof(line), "Profile   %s",
+                 profile != NULL ? profile->name : "Default");
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 214, line, 1, 0xFFf4f7f2u);
     }
 
     snprintf(line, sizeof(line), "Server    %s:%d",
              profile != NULL ? profile->host : XBRDP_SERVER_HOST,
              profile != NULL ? profile->port : XBRDP_SERVER_PORT);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 208, line, 1, 0xFFf4f7f2u);
+                      72, 280, line, 1, 0xFFf4f7f2u);
 
     snprintf(line, sizeof(line), "User      %s%s%s",
              profile != NULL && profile->domain[0] != '\0' ? profile->domain : "",
              profile != NULL && profile->domain[0] != '\0' ? "\\" : "",
              profile != NULL ? profile->username : XBRDP_USERNAME);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 232, line, 1, 0xFFf4f7f2u);
+                      72, 304, line, 1, 0xFFf4f7f2u);
 
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 256, network_line, 1, 0xFFf4f7f2u);
+                      72, 328, network_line, 1, 0xFFf4f7f2u);
 
     snprintf(line, sizeof(line), "Session   %s", session_state_name(tls_mcs, tls_attempted));
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 280, line, 1, 0xFFf4f7f2u);
+                      72, 352, line, 1, 0xFFf4f7f2u);
 
     snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
              XbRdpUsbInput_KeyboardCount(usb_input),
              XbRdpUsbInput_MouseCount(usb_input),
              XbRdpUsbInput_ControllerCount(usb_input));
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 304, line, 1, 0xFFf4f7f2u);
+                      72, 376, line, 1, 0xFFf4f7f2u);
 
     if (app_state == XBRDP_APP_CONNECTING) {
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                          72, 340, width - 144, 6, 0xFF26313au);
+                          72, 400, width - 144, 6, 0xFF26313au);
         progress_x = 72 + (int)((frame * 17u) % (unsigned int)(width - 176));
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                          progress_x, 340, 32, 6, 0xFF84c98au);
+                          progress_x, 400, 32, 6, 0xFF84c98au);
     } else {
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                          72, 324, 148, 24, 0xFF294238u);
+                          72, 400, 148, 24, 0xFF294238u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          92, 329, "Connect", 1, 0xFFf4f7f2u);
+                          92, 405, "Connect", 1, 0xFFf4f7f2u);
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                          232, 324, 148, 24, 0xFF202830u);
+                          232, 400, 148, 24, 0xFF202830u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          260, 329, "Edit soon", 1, 0xFF82928bu);
+                          260, 405, "Edit soon", 1, 0xFF82928bu);
+    }
+
+    if (menu_message != NULL && menu_message[0] != '\0') {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          400, 405, menu_message, 1, 0xFFb7c8bdu);
     }
 
     if (app_state == XBRDP_APP_PROFILE_MENU) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 48, "Enter, A, Start, or click Connect", 1, 0xFFb7c8bdu);
+                          48, height - 32, "Up/Down select  Enter/A connect  F5 save  F6 load", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_DISCONNECTED) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 48, "Enter/A reconnects; Esc/B returns to menu", 1, 0xFFb7c8bdu);
+                          48, height - 32, "Enter/A reconnects; Esc/B returns to menu", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_CONNECTING) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 48, "Connecting...", 1, 0xFFb7c8bdu);
+                          48, height - 32, "Connecting...", 1, 0xFFb7c8bdu);
     } else {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 48, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
+                          48, height - 32, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
     }
 
     SDL_UnlockTexture(texture);
@@ -1292,7 +1608,10 @@ static void render_local_shell_now(SDL_Renderer *renderer,
                                    unsigned int frame,
                                    XbRdpProbeStatus status,
                                    XbRdpAppState app_state,
-                                   const XbRdpConnectionProfile *profile,
+                                   const XbRdpConnectionProfile *profiles,
+                                   int profile_count,
+                                   int selected_profile,
+                                   const char *menu_message,
                                    int net_status,
                                    const XbRdpTlsMcsResult *tls_mcs,
                                    bool tls_attempted,
@@ -1310,7 +1629,10 @@ static void render_local_shell_now(SDL_Renderer *renderer,
                           frame,
                           status,
                           app_state,
-                          profile,
+                          profiles,
+                          profile_count,
+                          selected_profile,
+                          menu_message,
                           net_status,
                           tls_mcs,
                           tls_attempted,
@@ -2708,8 +3030,10 @@ int main(void)
     XbRdpProbeResult probe;
     XbRdpTlsMcsResult tls_mcs;
     XbRdpSession *session = NULL;
-    XbRdpConnectionProfile profiles[1];
+    XbRdpConnectionProfile profiles[XBRDP_PROFILE_MAX];
+    int profile_count = 0;
     int selected_profile = 0;
+    char menu_message[96] = "";
     XbRdpAppState app_state = XBRDP_APP_PROFILE_MENU;
     bool tls_attempted = false;
     bool framebuffer_has_remote = false;
@@ -2726,7 +3050,11 @@ int main(void)
     nx_net_parameters_t net_params;
     int net_status;
 
-    profile_init_default(&profiles[0]);
+    profile_store_load(profiles,
+                       XBRDP_PROFILE_MAX,
+                       &profile_count,
+                       menu_message,
+                       sizeof(menu_message));
     select_video_mode();
     debug_flags = 0;
 
@@ -2800,6 +3128,9 @@ int main(void)
         bool should_render = false;
         bool direct_candidate = false;
         bool connect_requested = false;
+        bool save_requested = false;
+        bool reload_requested = false;
+        int menu_move_delta = 0;
         XbRdpOverlayMode render_overlay_mode;
         XbRdpDirtyRect upload_rect;
         XbRdpDirtyRectList upload_rects;
@@ -2816,7 +3147,12 @@ int main(void)
                 continue;
             }
             if (app_state != XBRDP_APP_SESSION &&
-                handle_menu_event(&e, &app_state, &connect_requested)) {
+                handle_menu_event(&e,
+                                  &app_state,
+                                  &connect_requested,
+                                  &menu_move_delta,
+                                  &save_requested,
+                                  &reload_requested)) {
                 last_planning_tick = 0;
                 continue;
             }
@@ -2831,7 +3167,13 @@ int main(void)
         {
             bool usb_accept = XbRdpUsbInput_TakeMenuAccept(&usb_input);
             bool usb_back = XbRdpUsbInput_TakeMenuBack(&usb_input);
+            int usb_move = XbRdpUsbInput_TakeMenuMove(&usb_input);
+            bool usb_save = XbRdpUsbInput_TakeMenuSave(&usb_input);
+            bool usb_reload = XbRdpUsbInput_TakeMenuReload(&usb_input);
             if (app_state != XBRDP_APP_SESSION) {
+                menu_move_delta += usb_move;
+                save_requested = save_requested || usb_save;
+                reload_requested = reload_requested || usb_reload;
                 if (usb_accept &&
                     (app_state == XBRDP_APP_PROFILE_MENU ||
                      app_state == XBRDP_APP_DISCONNECTED)) {
@@ -2843,18 +3185,54 @@ int main(void)
                 }
             }
         }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && menu_move_delta != 0) {
+            profile_move_selection(&selected_profile, profile_count, menu_move_delta);
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && save_requested) {
+            if (profile_store_save_path(XBRDP_PROFILE_PATH, profiles, profile_count)) {
+                snprintf(menu_message, sizeof(menu_message), "Saved profiles to E:");
+            } else {
+                snprintf(menu_message, sizeof(menu_message), "Save failed: E:");
+            }
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && reload_requested) {
+            int loaded_count = 0;
+            char loaded_message[sizeof(menu_message)];
+            if (profile_store_load(profiles,
+                                   XBRDP_PROFILE_MAX,
+                                   &loaded_count,
+                                   loaded_message,
+                                   sizeof(loaded_message))) {
+                profile_count = loaded_count;
+                selected_profile = 0;
+                profile_copy_text(menu_message, sizeof(menu_message), loaded_message);
+            } else {
+                profile_count = loaded_count;
+                selected_profile = 0;
+                profile_copy_text(menu_message, sizeof(menu_message), loaded_message);
+            }
+            last_planning_tick = 0;
+        }
         if (tls_mcs.input_event_count != input_count_before) {
             last_input_tick = tick;
         }
 
-        if (connect_requested) {
+        if (connect_requested && profile_count > 0) {
             app_state = XBRDP_APP_CONNECTING;
             render_local_shell_now(renderer,
                                    texture,
                                    frame,
                                    probe.status,
                                    app_state,
-                                   &profiles[selected_profile],
+                                   profiles,
+                                   profile_count,
+                                   selected_profile,
+                                   menu_message,
                                    net_status,
                                    &tls_mcs,
                                    tls_attempted,
@@ -2879,6 +3257,9 @@ int main(void)
             }
             last_planning_tick = 0;
             continue;
+        } else if (connect_requested) {
+            snprintf(menu_message, sizeof(menu_message), "No profile selected");
+            last_planning_tick = 0;
         }
 
         if (app_state == XBRDP_APP_SESSION && session != NULL) {
@@ -2957,7 +3338,10 @@ int main(void)
                                       frame,
                                       probe.status,
                                       app_state,
-                                      &profiles[selected_profile],
+                                      profiles,
+                                      profile_count,
+                                      selected_profile,
+                                      menu_message,
                                       net_status,
                                       &tls_mcs,
                                       tls_attempted,

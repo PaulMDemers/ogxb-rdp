@@ -21,7 +21,7 @@ Working today:
 - USB boot keyboard and boot mouse support
 - Xbox controller pointer/click/wheel mappings
 - Local and server cursor rendering
-- Pre-connection menu with a default profile seeded from local config
+- Pre-connection menu with persistent profile loading/saving
 - Local status screen while connecting or waiting for the first desktop update
 - Diagnostic overlays and performance counters
 - Multiple compile-time video/RDP desktop profiles
@@ -32,7 +32,7 @@ Not implemented yet:
 - NLA/CredSSP authentication
 - Clipboard, audio, drive, printer, gateway, or dynamic virtual channels
 - Modern codecs such as RemoteFX, AVC/H.264, or RDPGFX
-- Runtime profile editing, saved profile lists, and full settings UI
+- Runtime profile editing and full settings UI
 
 The recommended target server configuration for now is a trusted LAN machine
 with RDP TLS enabled and NLA disabled.
@@ -67,9 +67,27 @@ For local credentials and host settings, create `rdp_config_local.h` next to
 
 `rdp_config_local.h` is intentionally ignored by Git.
 
-At startup the pre-connection menu creates one in-memory profile from these
-compile-time defaults. Runtime profile editing and persistent saved profiles are
-planned, but not implemented yet.
+At startup the pre-connection menu loads profiles from `E:\xbrdp_profiles.ini`.
+If that file does not exist, it tries `D:\xbrdp_profiles.ini`, then falls back to
+the compile-time defaults above and attempts to seed `E:\xbrdp_profiles.ini`.
+
+Profile files use a small INI-style format:
+
+```ini
+# OGXB RDP profiles v1
+
+[profile]
+name=Lab PC
+host=192.168.1.50
+port=3389
+domain=
+username=xbox
+password=change-me
+protocols=0x00000001
+```
+
+Multiple `[profile]` blocks are supported. Runtime editing is planned, but for
+now profiles can be edited manually in the file and reloaded from the menu.
 
 ## Build
 
@@ -122,8 +140,11 @@ dashboard video flags allow those modes.
 
 Pre-connection menu:
 
+- Up/down arrows or controller D-pad up/down: select a profile
 - `Enter`, `Space`, controller A, controller Start, or click `Connect`: connect
   to the selected profile
+- `F5`: save the current loaded profile list to `E:\xbrdp_profiles.ini`
+- `F6`: reload profiles from disk
 - `Esc` or controller B: return from a disconnected state to the profile menu
 
 Keyboard:
