@@ -127,14 +127,35 @@ The default profile is `480p` and is the safest build for broad testing. Higher
 resolution profiles are useful on component or HDMI-adapter setups when the Xbox
 dashboard video flags allow those modes.
 
-- `480p`: best overall performance and recommended first test
-- `480w`: 720x480 wide desktop, also direct-rendered when the video mode matches
-- `540p`: 960x540 RDP desktop inside a 720p display mode; uses SDL fallback
-  because the display and desktop are intentionally scaled
-- `720p`: usable on hardware, but heavy motion such as dragging windows costs
-  more CPU and memory bandwidth
-- `1080i`: usable for normal desktop interaction on tested hardware, with the
-  same heavy-motion caveat as 720p
+- `480p`: 640x480 local video and 640x480 RDP desktop. This is the best overall
+  performance profile and the recommended first test.
+- `480w`: 720x480 local video and 720x480 RDP desktop. This is useful for widescreen
+  480p displays and remains direct-rendered when the video mode matches.
+- `540p`: 1280x720 local video with a 960x540 RDP desktop. This deliberately
+  scales the desktop and uses the SDL fallback path.
+- `720p`: 1280x720 local video and 1280x720 RDP desktop. It is usable on hardware,
+  but large updates such as dragging windows cost more CPU and memory bandwidth.
+- `1080i`: 1920x1080 local video and 1920x1080 RDP desktop. It is usable for
+  normal desktop interaction on tested hardware, with the same heavy-motion
+  caveat as 720p.
+
+The pre-connection menu shows a compact video line:
+
+```text
+VID 720p L1280x720 Q1280x720 R1280x720 direct AV111
+```
+
+- `L`: the local Xbox video mode that was actually selected
+- `Q`: the requested local video mode for the selected XBE
+- `R`: the RDP desktop size requested from the server
+- `direct`: direct framebuffer presentation is active; `sdl-scale` means the
+  desktop is intentionally scaled; `sdl-fallback` means the requested mode was
+  not accepted and the app fell back to SDL rendering
+- `AV111`: dashboard video flags for 480p, 720p, and 1080i, in that order
+
+Composite cables may still boot high-resolution XBEs, but the console or adapter
+can downscale the output. Use the 480p or 480w builds for composite/downscaled
+testing unless you specifically want to validate high-resolution behavior.
 
 ## Controls
 

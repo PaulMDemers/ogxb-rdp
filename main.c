@@ -556,6 +556,33 @@ static uint16_t mouse_button_flag(uint8_t button)
     }
 }
 
+static const char *video_profile_name(void)
+{
+#if XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_720P
+    return "720p";
+#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_1080I
+    return "1080i";
+#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_480W
+    return "480w";
+#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_540P
+    return "540p";
+#else
+    return "480p";
+#endif
+}
+
+static const char *menu_present_path_name(void)
+{
+    if (g_display_fallback_used) {
+        return "sdl-fallback";
+    }
+    if (g_display_width == XBRDP_FB_WIDTH &&
+        g_display_height == XBRDP_FB_HEIGHT) {
+        return "direct";
+    }
+    return "sdl-scale";
+}
+
 static void cycle_overlay_mode(XbRdpOverlayMode *mode)
 {
     if (mode == NULL) {
@@ -1944,6 +1971,7 @@ static void fill_planning_texture(SDL_Texture *texture,
     uint32_t base = status_base_color(color_status);
     char line[128];
     char network_line[128];
+    char video_line[128];
     const XbRdpConnectionProfile *profile = NULL;
     int pitch_pixels;
     int progress_x;
@@ -1989,6 +2017,23 @@ static void fill_planning_texture(SDL_Texture *texture,
                           "Edit Remote Desktop profile" :
                           "Original Xbox Remote Desktop",
                       1, 0xFFb7c8bdu);
+
+    snprintf(video_line,
+             sizeof(video_line),
+             "VID %s L%dx%d Q%dx%d R%dx%d %s AV%d%d%d",
+             video_profile_name(),
+             g_display_width,
+             g_display_height,
+             g_display_requested_width,
+             g_display_requested_height,
+             XBRDP_FB_WIDTH,
+             XBRDP_FB_HEIGHT,
+             menu_present_path_name(),
+             g_video_diag.allow_480p ? 1 : 0,
+             g_video_diag.allow_720p ? 1 : 0,
+             g_video_diag.allow_1080i ? 1 : 0);
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      48, 136, video_line, 1, 0xFF9fb0a7u);
 
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 160, width - 96, 272, 0xFF10161cu);
