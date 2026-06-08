@@ -523,6 +523,15 @@ static void cycle_overlay_mode(XbRdpOverlayMode *mode)
     }
 }
 
+static XbRdpOverlayMode effective_overlay_mode(bool framebuffer_has_remote,
+                                               XbRdpOverlayMode requested_mode)
+{
+    if (!framebuffer_has_remote && requested_mode == XBRDP_OVERLAY_MINIMAL) {
+        return XBRDP_OVERLAY_HIDDEN;
+    }
+    return requested_mode;
+}
+
 static bool handle_local_keydown(SDL_Scancode scancode,
                                  XbRdpOverlayMode *overlay_mode,
                                  XbRdpUsbInputState *usb_input)
@@ -882,18 +891,145 @@ static void handle_input_event(const SDL_Event *e,
     }
 }
 
+static const char *session_state_name(const XbRdpTlsMcsResult *tls_mcs, bool tls_attempted)
+{
+    if (!tls_attempted) {
+        return "probe";
+    }
+    if (tls_mcs == NULL) {
+        return "none";
+    }
+    if (tls_mcs->status == XBRDP_TLS_OK && tls_mcs->update_pdu_count > 0) {
+        return "live";
+    }
+    return XbRdpTlsStatus_Name(tls_mcs->status);
+}
+
 static uint32_t status_base_color(XbRdpProbeStatus status)
 {
     switch (status) {
         case XBRDP_PROBE_OK:
-            return 0x00205020u;
+            return 0x00284a34u;
         case XBRDP_PROBE_NEGOTIATION_FAILURE:
         case XBRDP_PROBE_NO_NEGOTIATION_DATA:
-            return 0x00504810u;
+            return 0x00493f24u;
         case XBRDP_PROBE_CONNECT_FAILED:
-            return 0x00501818u;
+            return 0x00442124u;
         default:
-            return 0x00182850u;
+            return 0x001b3045u;
+    }
+}
+
+static void texture_fill_rect(uint32_t *pixels,
+                              int pitch_pixels,
+                              int texture_width,
+                              int texture_height,
+                              int x,
+                              int y,
+                              int width,
+                              int height,
+                              uint32_t color)
+{
+    if (pixels == NULL || pitch_pixels <= 0 || width <= 0 || height <= 0) {
+        return;
+    }
+
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    if (y < 0) {
+        height += y;
+        y = 0;
+    }
+    if (x + width > texture_width) {
+        width = texture_width - x;
+    }
+    if (y + height > texture_height) {
+        height = texture_height - y;
+    }
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    for (int yy = 0; yy < height; ++yy) {
+        uint32_t *row = pixels + (y + yy) * pitch_pixels + x;
+        for (int xx = 0; xx < width; ++xx) {
+            row[xx] = color;
+        }
+    }
+}
+
+static void texture_draw_char(uint32_t *pixels,
+                              int pitch_pixels,
+                              int texture_width,
+                              int texture_height,
+                              int x,
+                              int y,
+                              char ch,
+                              int scale,
+                              uint32_t color)
+{
+    unsigned char c = (unsigned char)ch;
+    const unsigned char *glyph;
+
+    if (pixels == NULL || pitch_pixels <= 0 || scale <= 0) {
+        return;
+    }
+
+    if (c > 127) {
+        c = '?';
+    }
+    glyph = overlay_font + c * FONT_HEIGHT;
+
+    for (int row = 0; row < FONT_HEIGHT; ++row) {
+        unsigned char bits = glyph[row];
+        for (int col = 0; col < FONT_WIDTH; ++col) {
+            if ((bits & (0x80u >> col)) == 0) {
+                continue;
+            }
+            texture_fill_rect(pixels,
+                              pitch_pixels,
+                              texture_width,
+                              texture_height,
+                              x + col * scale,
+                              y + row * scale,
+                              scale,
+                              scale,
+                              color);
+        }
+    }
+}
+
+static void texture_draw_text(uint32_t *pixels,
+                              int pitch_pixels,
+                              int texture_width,
+                              int texture_height,
+                              int x,
+                              int y,
+                              const char *text,
+                              int scale,
+                              uint32_t color)
+{
+    int start_x = x;
+
+    while (text != NULL && *text != '\0') {
+        if (*text == '\n') {
+            y += (FONT_HEIGHT + 2) * scale;
+            x = start_x;
+        } else {
+            texture_draw_char(pixels,
+                              pitch_pixels,
+                              texture_width,
+                              texture_height,
+                              x,
+                              y,
+                              *text,
+                              scale,
+                              color);
+            x += (FONT_WIDTH + 1) * scale;
+        }
+        ++text;
     }
 }
 
@@ -901,26 +1037,88 @@ static void fill_planning_texture(SDL_Texture *texture,
                                   int width,
                                   int height,
                                   unsigned int frame,
-                                  XbRdpProbeStatus status)
+                                  XbRdpProbeStatus status,
+                                  int net_status,
+                                  const XbRdpTlsMcsResult *tls_mcs,
+                                  bool tls_attempted,
+                                  const XbRdpUsbInputState *usb_input)
 {
     void *pixels = NULL;
     int pitch = 0;
     uint32_t base = status_base_color(status);
+    char line[128];
+    int pitch_pixels;
+    int progress_x;
 
     if (SDL_LockTexture(texture, NULL, &pixels, &pitch) != 0) {
         return;
     }
 
+    pitch_pixels = pitch / (int)sizeof(uint32_t);
     for (int y = 0; y < height; ++y) {
         uint32_t *row = (uint32_t *)((char *)pixels + y * pitch);
         for (int x = 0; x < width; ++x) {
-            unsigned int grid = (((x / 16) ^ (y / 16)) & 1) ? 40 : 16;
-            unsigned int r = ((base >> 16) & 255u) + (((unsigned int)x + frame) & 31u);
-            unsigned int g = ((base >> 8) & 255u) + (((unsigned int)y + frame) & 31u);
-            unsigned int b = (base & 255u) + grid + ((frame * 3) & 31u);
+            unsigned int grid = (((x / 32) ^ (y / 32)) & 1) ? 8 : 0;
+            unsigned int shade = (unsigned int)((x + y) / 18);
+            unsigned int r = ((base >> 16) & 255u) + grid + (shade / 5);
+            unsigned int g = ((base >> 8) & 255u) + grid + (shade / 4);
+            unsigned int b = (base & 255u) + grid + (shade / 3);
             row[x] = 0xFF000000u | ((r & 255u) << 16) | ((g & 255u) << 8) | (b & 255u);
         }
     }
+
+    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                      32, 34, width - 64, 92, 0xFF111820u);
+    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                      32, 126, width - 64, 2, 0xFF5aa06au);
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      48, 50, "OGXB RDP", 2, 0xFFf4f7f2u);
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      50, 92, "Original Xbox Remote Desktop", 1, 0xFFb7c8bdu);
+
+    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                      48, 160, width - 96, 168, 0xFF10161cu);
+    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                      48, 160, 8, 168, status == XBRDP_PROBE_OK ? 0xFF5aa06au : 0xFFb58a4au);
+
+#if XBRDP_NET_USE_STATIC
+    snprintf(line, sizeof(line), "Network   %d static  %s", net_status,
+             ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
+#else
+    snprintf(line, sizeof(line), "Network   %d dhcp    %s", net_status,
+             ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
+#endif
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 184, line, 1, 0xFFf4f7f2u);
+
+    snprintf(line, sizeof(line), "Server    %s:%d", XBRDP_SERVER_HOST, XBRDP_SERVER_PORT);
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 208, line, 1, 0xFFf4f7f2u);
+
+    snprintf(line, sizeof(line), "Session   %s", session_state_name(tls_mcs, tls_attempted));
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 232, line, 1, 0xFFf4f7f2u);
+
+    snprintf(line, sizeof(line), "Video     %dx%d  desktop %dx%d",
+             g_display_width, g_display_height, XBRDP_DESKTOP_WIDTH, XBRDP_DESKTOP_HEIGHT);
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 256, line, 1, 0xFFf4f7f2u);
+
+    snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
+             XbRdpUsbInput_KeyboardCount(usb_input),
+             XbRdpUsbInput_MouseCount(usb_input),
+             XbRdpUsbInput_ControllerCount(usb_input));
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 280, line, 1, 0xFFf4f7f2u);
+
+    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 304, width - 144, 6, 0xFF26313au);
+    progress_x = 72 + (int)((frame * 17u) % (unsigned int)(width - 176));
+    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                      progress_x, 304, 32, 6, 0xFF84c98au);
+
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      48, height - 48, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
 
     SDL_UnlockTexture(texture);
 }
@@ -1116,20 +1314,6 @@ static void overlay_draw_text(XbRdpOverlayTarget *target,
         }
         ++text;
     }
-}
-
-static const char *session_state_name(const XbRdpTlsMcsResult *tls_mcs, bool tls_attempted)
-{
-    if (!tls_attempted) {
-        return "probe";
-    }
-    if (tls_mcs == NULL) {
-        return "none";
-    }
-    if (tls_mcs->status == XBRDP_TLS_OK && tls_mcs->update_pdu_count > 0) {
-        return "live";
-    }
-    return XbRdpTlsStatus_Name(tls_mcs->status);
 }
 
 static void draw_cursor_line(SDL_Renderer *renderer,
@@ -2251,7 +2435,7 @@ int main(void)
     XbRdpProbeStatus last_planning_status = XBRDP_PROBE_OK;
     int pointer_x = XBRDP_FB_WIDTH / 2;
     int pointer_y = XBRDP_FB_HEIGHT / 2;
-    XbRdpOverlayMode overlay_mode = XBRDP_OVERLAY_FULL;
+    XbRdpOverlayMode overlay_mode = XBRDP_OVERLAY_MINIMAL;
     XbRdpUsbInputState usb_input;
     XbRdpPerfStats perf_stats;
     XbRdpOverlayCache overlay_cache;
@@ -2365,6 +2549,7 @@ int main(void)
         bool overlay_changed = false;
         bool should_render = false;
         bool direct_candidate = false;
+        XbRdpOverlayMode render_overlay_mode;
         XbRdpDirtyRect upload_rect;
         XbRdpDirtyRectList upload_rects;
         SDL_Event e;
@@ -2459,7 +2644,11 @@ int main(void)
                                       XBRDP_FB_WIDTH,
                                       XBRDP_FB_HEIGHT,
                                       frame,
-                                      probe.status);
+                                      probe.status,
+                                      net_status,
+                                      &tls_mcs,
+                                      tls_attempted,
+                                      &usb_input);
                 texture_changed = true;
                 last_planning_tick = tick;
                 last_planning_status = probe.status;
@@ -2470,13 +2659,14 @@ int main(void)
         pointer_changed = pointer_x != last_render_pointer_x ||
                           pointer_y != last_render_pointer_y ||
                           tls_mcs.pointer_update_count != last_render_pointer_update_count;
+        render_overlay_mode = effective_overlay_mode(framebuffer_has_remote, overlay_mode);
         if (direct_candidate) {
-            overlay_changed = overlay_mode != last_render_overlay_mode ||
-                              (overlay_mode != XBRDP_OVERLAY_HIDDEN &&
+            overlay_changed = render_overlay_mode != last_render_overlay_mode ||
+                              (render_overlay_mode != XBRDP_OVERLAY_HIDDEN &&
                                tick - last_direct_overlay_tick >= XBRDP_OVERLAY_REFRESH_MS);
         } else {
-            overlay_changed = overlay_mode != last_render_overlay_mode ||
-                              overlay_needs_render(&overlay_cache, overlay_mode, tick);
+            overlay_changed = render_overlay_mode != last_render_overlay_mode ||
+                              overlay_needs_render(&overlay_cache, render_overlay_mode, tick);
         }
         should_render = texture_changed || pointer_changed || overlay_changed;
 
@@ -2491,7 +2681,7 @@ int main(void)
 
         if (direct_candidate) {
             bool full_direct = force_full_upload ||
-                               last_render_overlay_mode != overlay_mode;
+                               last_render_overlay_mode != render_overlay_mode;
             int direct_fail_reason = 0;
             unsigned int direct_overlay_elapsed = 0;
             int direct_video_rect_count = 0;
@@ -2502,7 +2692,7 @@ int main(void)
                                      full_direct,
                                      pointer_changed,
                                      overlay_changed,
-                                     overlay_mode,
+                                     render_overlay_mode,
                                      &probe,
                                      &tls_mcs,
                                      tls_attempted,
@@ -2527,8 +2717,8 @@ int main(void)
                 last_render_pointer_x = pointer_x;
                 last_render_pointer_y = pointer_y;
                 last_render_pointer_update_count = tls_mcs.pointer_update_count;
-                last_render_overlay_mode = overlay_mode;
-                if (overlay_mode != XBRDP_OVERLAY_HIDDEN) {
+                last_render_overlay_mode = render_overlay_mode;
+                if (render_overlay_mode != XBRDP_OVERLAY_HIDDEN) {
                     last_direct_overlay_tick = tick;
                 }
                 SDL_Delay(16);
@@ -2559,7 +2749,7 @@ int main(void)
         unsigned int overlay_start = SDL_GetTicks();
         draw_overlay(renderer,
                      &overlay_cache,
-                     overlay_mode,
+                     render_overlay_mode,
                      &probe,
                      &tls_mcs,
                      tls_attempted,
@@ -2581,7 +2771,7 @@ int main(void)
         last_render_pointer_x = pointer_x;
         last_render_pointer_y = pointer_y;
         last_render_pointer_update_count = tls_mcs.pointer_update_count;
-        last_render_overlay_mode = overlay_mode;
+        last_render_overlay_mode = render_overlay_mode;
         SDL_Delay(16);
     }
 

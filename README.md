@@ -21,6 +21,7 @@ Working today:
 - USB boot keyboard and boot mouse support
 - Xbox controller pointer/click/wheel mappings
 - Local and server cursor rendering
+- Local status screen while waiting for the first desktop update
 - Diagnostic overlays and performance counters
 - Multiple compile-time video/RDP desktop profiles
 - Direct framebuffer presentation for 1:1 profiles, with SDL fallback
@@ -30,7 +31,7 @@ Not implemented yet:
 - NLA/CredSSP authentication
 - Clipboard, audio, drive, printer, gateway, or dynamic virtual channels
 - Modern codecs such as RemoteFX, AVC/H.264, or RDPGFX
-- A polished connection UI
+- Runtime settings UI
 
 The recommended target server configuration for now is a trusted LAN machine
 with RDP TLS enabled and NLA disabled.
@@ -133,7 +134,8 @@ Controller:
 
 ## Diagnostics
 
-The overlay has full, performance, minimal, and hidden modes.
+The client starts with the compact overlay. The overlay has full, performance,
+minimal, and hidden modes.
 
 Useful performance fields:
 
