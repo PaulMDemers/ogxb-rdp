@@ -6,6 +6,8 @@
 #include <SDL.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include <windows.h>
 
 #include "rdp_config.h"
@@ -29,6 +31,23 @@ typedef enum XbRdpOverlayMode {
     XBRDP_OVERLAY_MINIMAL = 2,
     XBRDP_OVERLAY_HIDDEN = 3
 } XbRdpOverlayMode;
+
+typedef enum XbRdpAppState {
+    XBRDP_APP_PROFILE_MENU = 0,
+    XBRDP_APP_CONNECTING,
+    XBRDP_APP_SESSION,
+    XBRDP_APP_DISCONNECTED
+} XbRdpAppState;
+
+typedef struct XbRdpConnectionProfile {
+    char name[32];
+    char host[64];
+    int port;
+    char domain[64];
+    char username[64];
+    char password[64];
+    uint32_t negotiation_protocols;
+} XbRdpConnectionProfile;
 
 typedef struct XbRdpPerfStats {
     unsigned int sample_tick;
@@ -532,6 +551,50 @@ static XbRdpOverlayMode effective_overlay_mode(bool framebuffer_has_remote,
     return requested_mode;
 }
 
+static void profile_copy_text(char *dst, size_t dst_size, const char *src)
+{
+    if (dst == NULL || dst_size == 0) {
+        return;
+    }
+    if (src == NULL) {
+        src = "";
+    }
+    strncpy(dst, src, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+}
+
+static void profile_init_default(XbRdpConnectionProfile *profile)
+{
+    if (profile == NULL) {
+        return;
+    }
+
+    memset(profile, 0, sizeof(*profile));
+    profile_copy_text(profile->name, sizeof(profile->name), "Default");
+    profile_copy_text(profile->host, sizeof(profile->host), XBRDP_SERVER_HOST);
+    profile->port = XBRDP_SERVER_PORT;
+    profile_copy_text(profile->domain, sizeof(profile->domain), XBRDP_DOMAIN);
+    profile_copy_text(profile->username, sizeof(profile->username), XBRDP_USERNAME);
+    profile_copy_text(profile->password, sizeof(profile->password), XBRDP_PASSWORD);
+    profile->negotiation_protocols = XBRDP_NEGOTIATION_PROTOCOLS;
+}
+
+static const char *app_state_name(XbRdpAppState state)
+{
+    switch (state) {
+        case XBRDP_APP_PROFILE_MENU:
+            return "menu";
+        case XBRDP_APP_CONNECTING:
+            return "connecting";
+        case XBRDP_APP_SESSION:
+            return "session";
+        case XBRDP_APP_DISCONNECTED:
+            return "disconnected";
+        default:
+            return "unknown";
+    }
+}
+
 static bool handle_local_keydown(SDL_Scancode scancode,
                                  XbRdpOverlayMode *overlay_mode,
                                  XbRdpUsbInputState *usb_input)
@@ -891,6 +954,57 @@ static void handle_input_event(const SDL_Event *e,
     }
 }
 
+static bool local_button_hit(int display_x,
+                             int display_y,
+                             int x,
+                             int y,
+                             int width,
+                             int height)
+{
+    int fb_x = scale_coord(display_x, g_display_width, XBRDP_FB_WIDTH);
+    int fb_y = scale_coord(display_y, g_display_height, XBRDP_FB_HEIGHT);
+    return fb_x >= x && fb_x < x + width &&
+           fb_y >= y && fb_y < y + height;
+}
+
+static bool handle_menu_event(const SDL_Event *e,
+                              XbRdpAppState *app_state,
+                              bool *connect_requested)
+{
+    if (e == NULL || app_state == NULL || connect_requested == NULL) {
+        return false;
+    }
+
+    if (e->type == SDL_KEYDOWN && e->key.repeat == 0) {
+        SDL_Scancode scancode = e->key.keysym.scancode;
+        if (scancode == SDL_SCANCODE_RETURN ||
+            scancode == SDL_SCANCODE_KP_ENTER ||
+            scancode == SDL_SCANCODE_SPACE) {
+            if (*app_state == XBRDP_APP_PROFILE_MENU ||
+                *app_state == XBRDP_APP_DISCONNECTED) {
+                *connect_requested = true;
+                return true;
+            }
+        }
+        if (scancode == SDL_SCANCODE_ESCAPE &&
+            *app_state == XBRDP_APP_DISCONNECTED) {
+            *app_state = XBRDP_APP_PROFILE_MENU;
+            return true;
+        }
+    }
+
+    if (e->type == SDL_MOUSEBUTTONDOWN &&
+        e->button.button == SDL_BUTTON_LEFT &&
+        (*app_state == XBRDP_APP_PROFILE_MENU ||
+         *app_state == XBRDP_APP_DISCONNECTED) &&
+        local_button_hit(e->button.x, e->button.y, 72, 324, 148, 24)) {
+        *connect_requested = true;
+        return true;
+    }
+
+    return false;
+}
+
 static const char *session_state_name(const XbRdpTlsMcsResult *tls_mcs, bool tls_attempted)
 {
     if (!tls_attempted) {
@@ -1038,6 +1152,8 @@ static void fill_planning_texture(SDL_Texture *texture,
                                   int height,
                                   unsigned int frame,
                                   XbRdpProbeStatus status,
+                                  XbRdpAppState app_state,
+                                  const XbRdpConnectionProfile *profile,
                                   int net_status,
                                   const XbRdpTlsMcsResult *tls_mcs,
                                   bool tls_attempted,
@@ -1045,8 +1161,11 @@ static void fill_planning_texture(SDL_Texture *texture,
 {
     void *pixels = NULL;
     int pitch = 0;
-    uint32_t base = status_base_color(status);
+    XbRdpProbeStatus color_status =
+        app_state == XBRDP_APP_DISCONNECTED ? status : XBRDP_PROBE_OK;
+    uint32_t base = status_base_color(color_status);
     char line[128];
+    char network_line[128];
     int pitch_pixels;
     int progress_x;
 
@@ -1074,53 +1193,131 @@ static void fill_planning_texture(SDL_Texture *texture,
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 50, "OGXB RDP", 2, 0xFFf4f7f2u);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      50, 92, "Original Xbox Remote Desktop", 1, 0xFFb7c8bdu);
+                      50, 92, app_state == XBRDP_APP_PROFILE_MENU ?
+                          "Select a Remote Desktop profile" :
+                          "Original Xbox Remote Desktop",
+                      1, 0xFFb7c8bdu);
 
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                      48, 160, width - 96, 168, 0xFF10161cu);
+                      48, 160, width - 96, 200, 0xFF10161cu);
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                      48, 160, 8, 168, status == XBRDP_PROBE_OK ? 0xFF5aa06au : 0xFFb58a4au);
+                      48, 160, 8, 200,
+                      color_status == XBRDP_PROBE_OK ? 0xFF5aa06au : 0xFFb58a4au);
 
 #if XBRDP_NET_USE_STATIC
-    snprintf(line, sizeof(line), "Network   %d static  %s", net_status,
+    snprintf(network_line, sizeof(network_line), "Network   %d static  %s", net_status,
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
 #else
-    snprintf(line, sizeof(line), "Network   %d dhcp    %s", net_status,
+    snprintf(network_line, sizeof(network_line), "Network   %d dhcp    %s", net_status,
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
 #endif
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 184, line, 1, 0xFFf4f7f2u);
+    if (app_state == XBRDP_APP_PROFILE_MENU) {
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 184, width - 144, 28, 0xFF1b2932u);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 184, 4, 28, 0xFF84c98au);
+        snprintf(line, sizeof(line), "Profile   %s",
+                 profile != NULL ? profile->name : "Default");
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 190, line, 1, 0xFFf4f7f2u);
+    } else {
+        snprintf(line, sizeof(line), "State     %s", app_state_name(app_state));
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 184, line, 1, 0xFFf4f7f2u);
+    }
 
-    snprintf(line, sizeof(line), "Server    %s:%d", XBRDP_SERVER_HOST, XBRDP_SERVER_PORT);
+    snprintf(line, sizeof(line), "Server    %s:%d",
+             profile != NULL ? profile->host : XBRDP_SERVER_HOST,
+             profile != NULL ? profile->port : XBRDP_SERVER_PORT);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       72, 208, line, 1, 0xFFf4f7f2u);
 
-    snprintf(line, sizeof(line), "Session   %s", session_state_name(tls_mcs, tls_attempted));
+    snprintf(line, sizeof(line), "User      %s%s%s",
+             profile != NULL && profile->domain[0] != '\0' ? profile->domain : "",
+             profile != NULL && profile->domain[0] != '\0' ? "\\" : "",
+             profile != NULL ? profile->username : XBRDP_USERNAME);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       72, 232, line, 1, 0xFFf4f7f2u);
 
-    snprintf(line, sizeof(line), "Video     %dx%d  desktop %dx%d",
-             g_display_width, g_display_height, XBRDP_DESKTOP_WIDTH, XBRDP_DESKTOP_HEIGHT);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 256, line, 1, 0xFFf4f7f2u);
+                      72, 256, network_line, 1, 0xFFf4f7f2u);
+
+    snprintf(line, sizeof(line), "Session   %s", session_state_name(tls_mcs, tls_attempted));
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      72, 280, line, 1, 0xFFf4f7f2u);
 
     snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
              XbRdpUsbInput_KeyboardCount(usb_input),
              XbRdpUsbInput_MouseCount(usb_input),
              XbRdpUsbInput_ControllerCount(usb_input));
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 280, line, 1, 0xFFf4f7f2u);
+                      72, 304, line, 1, 0xFFf4f7f2u);
 
-    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                      72, 304, width - 144, 6, 0xFF26313au);
-    progress_x = 72 + (int)((frame * 17u) % (unsigned int)(width - 176));
-    texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
-                      progress_x, 304, 32, 6, 0xFF84c98au);
+    if (app_state == XBRDP_APP_CONNECTING) {
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 340, width - 144, 6, 0xFF26313au);
+        progress_x = 72 + (int)((frame * 17u) % (unsigned int)(width - 176));
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          progress_x, 340, 32, 6, 0xFF84c98au);
+    } else {
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 324, 148, 24, 0xFF294238u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          92, 329, "Connect", 1, 0xFFf4f7f2u);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          232, 324, 148, 24, 0xFF202830u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          260, 329, "Edit soon", 1, 0xFF82928bu);
+    }
 
-    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                      48, height - 48, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
+    if (app_state == XBRDP_APP_PROFILE_MENU) {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 48, "Enter, A, Start, or click Connect", 1, 0xFFb7c8bdu);
+    } else if (app_state == XBRDP_APP_DISCONNECTED) {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 48, "Enter/A reconnects; Esc/B returns to menu", 1, 0xFFb7c8bdu);
+    } else if (app_state == XBRDP_APP_CONNECTING) {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 48, "Connecting...", 1, 0xFFb7c8bdu);
+    } else {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 48, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
+    }
 
     SDL_UnlockTexture(texture);
+}
+
+static void render_local_shell_now(SDL_Renderer *renderer,
+                                   SDL_Texture *texture,
+                                   unsigned int frame,
+                                   XbRdpProbeStatus status,
+                                   XbRdpAppState app_state,
+                                   const XbRdpConnectionProfile *profile,
+                                   int net_status,
+                                   const XbRdpTlsMcsResult *tls_mcs,
+                                   bool tls_attempted,
+                                   const XbRdpUsbInputState *usb_input)
+{
+    SDL_Rect dst = { 0, 0, g_display_width, g_display_height };
+
+    if (renderer == NULL || texture == NULL) {
+        return;
+    }
+
+    fill_planning_texture(texture,
+                          XBRDP_FB_WIDTH,
+                          XBRDP_FB_HEIGHT,
+                          frame,
+                          status,
+                          app_state,
+                          profile,
+                          net_status,
+                          tls_mcs,
+                          tls_attempted,
+                          usb_input);
+    SDL_RenderClear(renderer);
+    SDL_RenderCopy(renderer, texture, NULL, &dst);
+    SDL_RenderPresent(renderer);
 }
 
 static bool upload_framebuffer_texture(SDL_Texture *texture,
@@ -2422,11 +2619,98 @@ static void log_tls_mcs_result(const XbRdpTlsMcsResult *result)
     }
 }
 
+static void prepare_tls_result(XbRdpTlsMcsResult *tls_mcs)
+{
+    XbRdpTlsMcsResult_Init(tls_mcs);
+    memset(&active_pointer, 0, sizeof(active_pointer));
+    memset(pointer_cache, 0, sizeof(pointer_cache));
+    tls_mcs->active_pointer = &active_pointer;
+    tls_mcs->pointer_cache = pointer_cache;
+    tls_mcs->pointer_cache_count = XBRDP_POINTER_CACHE_SIZE;
+}
+
+static bool connect_profile(const XbRdpConnectionProfile *profile,
+                            XbRdpProbeResult *probe,
+                            XbRdpTlsMcsResult *tls_mcs,
+                            XbRdpSession **session,
+                            bool *tls_attempted,
+                            bool *framebuffer_has_remote,
+                            bool *framebuffer_dirty)
+{
+    if (profile == NULL || probe == NULL || tls_mcs == NULL || session == NULL) {
+        return false;
+    }
+
+    if (*session != NULL) {
+        XbRdp_SessionClose(*session);
+        *session = NULL;
+    }
+
+    XbRdpProbeResult_Init(probe);
+    prepare_tls_result(tls_mcs);
+    if (tls_attempted != NULL) {
+        *tls_attempted = false;
+    }
+    if (framebuffer_has_remote != NULL) {
+        *framebuffer_has_remote = false;
+    }
+    if (framebuffer_dirty != NULL) {
+        *framebuffer_dirty = false;
+    }
+    memset(rdp_framebuffer, 0, sizeof(rdp_framebuffer));
+    memset(direct_framebuffer, 0, sizeof(direct_framebuffer));
+
+    debugPrint("RDP profile. %s\n", profile->name);
+    debugPrint("RDP server.. %s:%d\n", profile->host, profile->port);
+
+    XbRdp_NegotiationProbe(profile->host,
+                           profile->port,
+                           profile->username,
+                           profile->negotiation_protocols,
+                           XBRDP_CONNECT_TIMEOUT_MS,
+                           XBRDP_IO_TIMEOUT_MS,
+                           probe);
+    log_probe_result(probe);
+
+    if (probe->status != XBRDP_PROBE_OK ||
+        probe->selected_protocol != XBRDP_PROTOCOL_SSL) {
+        return false;
+    }
+
+    XbRdp_SessionOpen(profile->host,
+                      profile->port,
+                      profile->domain,
+                      profile->username,
+                      profile->password,
+                      XBRDP_CONNECT_TIMEOUT_MS,
+                      XBRDP_IO_TIMEOUT_MS,
+                      session,
+                      tls_mcs);
+    if (tls_attempted != NULL) {
+        *tls_attempted = true;
+    }
+    log_tls_mcs_result(tls_mcs);
+
+    if (*session == NULL) {
+        return false;
+    }
+
+    XbRdp_SessionSetFramebuffer(*session,
+                                rdp_framebuffer,
+                                XBRDP_FB_WIDTH,
+                                XBRDP_FB_HEIGHT);
+    XbRdp_SessionRequestRefresh(*session, tls_mcs);
+    return true;
+}
+
 int main(void)
 {
     XbRdpProbeResult probe;
     XbRdpTlsMcsResult tls_mcs;
     XbRdpSession *session = NULL;
+    XbRdpConnectionProfile profiles[1];
+    int selected_profile = 0;
+    XbRdpAppState app_state = XBRDP_APP_PROFILE_MENU;
     bool tls_attempted = false;
     bool framebuffer_has_remote = false;
     bool framebuffer_dirty = false;
@@ -2442,6 +2726,7 @@ int main(void)
     nx_net_parameters_t net_params;
     int net_status;
 
+    profile_init_default(&profiles[0]);
     select_video_mode();
     debug_flags = 0;
 
@@ -2457,50 +2742,15 @@ int main(void)
     net_params.ipv4_mode = NX_NET_DHCP;
 #endif
     net_status = nxNetInit(&net_params);
-    XbRdpTlsMcsResult_Init(&tls_mcs);
-    memset(&active_pointer, 0, sizeof(active_pointer));
-    memset(pointer_cache, 0, sizeof(pointer_cache));
-    tls_mcs.active_pointer = &active_pointer;
-    tls_mcs.pointer_cache = pointer_cache;
-    tls_mcs.pointer_cache_count = XBRDP_POINTER_CACHE_SIZE;
+    XbRdpProbeResult_Init(&probe);
+    prepare_tls_result(&tls_mcs);
     debugPrint("\nXbox RDP client planning shell\n");
     debugPrint("Net status.. %d\n", net_status);
     debugPrint("IP address.. %s\n", ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
-    debugPrint("RDP server.. %s:%d\n", XBRDP_SERVER_HOST, XBRDP_SERVER_PORT);
-
-    XbRdp_NegotiationProbe(XBRDP_SERVER_HOST,
-                           XBRDP_SERVER_PORT,
-                           XBRDP_USERNAME,
-                           XBRDP_NEGOTIATION_PROTOCOLS,
-                           XBRDP_CONNECT_TIMEOUT_MS,
-                           XBRDP_IO_TIMEOUT_MS,
-                           &probe);
-    log_probe_result(&probe);
-
-    if (probe.status == XBRDP_PROBE_OK &&
-        probe.selected_protocol == XBRDP_PROTOCOL_SSL) {
-        XbRdp_SessionOpen(XBRDP_SERVER_HOST,
-                          XBRDP_SERVER_PORT,
-                          XBRDP_DOMAIN,
-                          XBRDP_USERNAME,
-                          XBRDP_PASSWORD,
-                          XBRDP_CONNECT_TIMEOUT_MS,
-                          XBRDP_IO_TIMEOUT_MS,
-                          &session,
-                          &tls_mcs);
-        tls_attempted = true;
-        log_tls_mcs_result(&tls_mcs);
-        if (session != NULL) {
-            memset(rdp_framebuffer, 0, sizeof(rdp_framebuffer));
-            memset(direct_framebuffer, 0, sizeof(direct_framebuffer));
-            XbRdp_SessionSetFramebuffer(session,
-                                        rdp_framebuffer,
-                                        XBRDP_FB_WIDTH,
-                                        XBRDP_FB_HEIGHT);
-            XbRdp_SessionRequestRefresh(session, &tls_mcs);
-            last_refresh_tick = 0;
-        }
-    }
+    debugPrint("RDP profile. %s\n", profiles[selected_profile].name);
+    debugPrint("RDP server.. %s:%d\n",
+               profiles[selected_profile].host,
+               profiles[selected_profile].port);
 
     XbRdpUsbInput_Init(&usb_input);
 
@@ -2549,6 +2799,7 @@ int main(void)
         bool overlay_changed = false;
         bool should_render = false;
         bool direct_candidate = false;
+        bool connect_requested = false;
         XbRdpOverlayMode render_overlay_mode;
         XbRdpDirtyRect upload_rect;
         XbRdpDirtyRectList upload_rects;
@@ -2564,17 +2815,73 @@ int main(void)
                 }
                 continue;
             }
-            handle_input_event(&e, session, &tls_mcs, &pointer_x, &pointer_y);
+            if (app_state != XBRDP_APP_SESSION &&
+                handle_menu_event(&e, &app_state, &connect_requested)) {
+                last_planning_tick = 0;
+                continue;
+            }
+            if (app_state == XBRDP_APP_SESSION) {
+                handle_input_event(&e, session, &tls_mcs, &pointer_x, &pointer_y);
+            }
         }
         XbRdpUsbInput_Poll(&usb_input, session, &tls_mcs, &pointer_x, &pointer_y, frame);
         if (XbRdpUsbInput_TakeOverlayToggle(&usb_input)) {
             cycle_overlay_mode(&overlay_mode);
         }
+        {
+            bool usb_accept = XbRdpUsbInput_TakeMenuAccept(&usb_input);
+            bool usb_back = XbRdpUsbInput_TakeMenuBack(&usb_input);
+            if (app_state != XBRDP_APP_SESSION) {
+                if (usb_accept &&
+                    (app_state == XBRDP_APP_PROFILE_MENU ||
+                     app_state == XBRDP_APP_DISCONNECTED)) {
+                    connect_requested = true;
+                }
+                if (usb_back && app_state == XBRDP_APP_DISCONNECTED) {
+                    app_state = XBRDP_APP_PROFILE_MENU;
+                    last_planning_tick = 0;
+                }
+            }
+        }
         if (tls_mcs.input_event_count != input_count_before) {
             last_input_tick = tick;
         }
 
-        if (session != NULL) {
+        if (connect_requested) {
+            app_state = XBRDP_APP_CONNECTING;
+            render_local_shell_now(renderer,
+                                   texture,
+                                   frame,
+                                   probe.status,
+                                   app_state,
+                                   &profiles[selected_profile],
+                                   net_status,
+                                   &tls_mcs,
+                                   tls_attempted,
+                                   &usb_input);
+            if (connect_profile(&profiles[selected_profile],
+                                &probe,
+                                &tls_mcs,
+                                &session,
+                                &tls_attempted,
+                                &framebuffer_has_remote,
+                                &framebuffer_dirty)) {
+                app_state = XBRDP_APP_SESSION;
+                last_refresh_tick = SDL_GetTicks();
+                last_input_tick = 0;
+                last_render_pointer_x = -1;
+                last_render_pointer_y = -1;
+                last_render_pointer_update_count = -1;
+                last_render_overlay_mode = XBRDP_OVERLAY_HIDDEN;
+                direct_cursor.valid = false;
+            } else {
+                app_state = XBRDP_APP_DISCONNECTED;
+            }
+            last_planning_tick = 0;
+            continue;
+        }
+
+        if (app_state == XBRDP_APP_SESSION && session != NULL) {
             unsigned int read_frame_ms = 0;
             bool input_recent = last_input_tick != 0 &&
                                 tick - last_input_tick <= XBRDP_INPUT_ACTIVE_MS;
@@ -2604,6 +2911,10 @@ int main(void)
                 } else if (read_status != XBRDP_TLS_OK) {
                     XbRdp_SessionClose(session);
                     session = NULL;
+                    app_state = XBRDP_APP_DISCONNECTED;
+                    framebuffer_has_remote = false;
+                    framebuffer_dirty = false;
+                    last_planning_tick = 0;
                     break;
                 }
                 if (read_frame_ms >= (unsigned int)read_budget_ms) {
@@ -2645,6 +2956,8 @@ int main(void)
                                       XBRDP_FB_HEIGHT,
                                       frame,
                                       probe.status,
+                                      app_state,
+                                      &profiles[selected_profile],
                                       net_status,
                                       &tls_mcs,
                                       tls_attempted,

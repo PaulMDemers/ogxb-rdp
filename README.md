@@ -21,7 +21,8 @@ Working today:
 - USB boot keyboard and boot mouse support
 - Xbox controller pointer/click/wheel mappings
 - Local and server cursor rendering
-- Local status screen while waiting for the first desktop update
+- Pre-connection menu with a default profile seeded from local config
+- Local status screen while connecting or waiting for the first desktop update
 - Diagnostic overlays and performance counters
 - Multiple compile-time video/RDP desktop profiles
 - Direct framebuffer presentation for 1:1 profiles, with SDL fallback
@@ -31,7 +32,7 @@ Not implemented yet:
 - NLA/CredSSP authentication
 - Clipboard, audio, drive, printer, gateway, or dynamic virtual channels
 - Modern codecs such as RemoteFX, AVC/H.264, or RDPGFX
-- Runtime settings UI
+- Runtime profile editing, saved profile lists, and full settings UI
 
 The recommended target server configuration for now is a trusted LAN machine
 with RDP TLS enabled and NLA disabled.
@@ -65,6 +66,10 @@ For local credentials and host settings, create `rdp_config_local.h` next to
 ```
 
 `rdp_config_local.h` is intentionally ignored by Git.
+
+At startup the pre-connection menu creates one in-memory profile from these
+compile-time defaults. Runtime profile editing and persistent saved profiles are
+planned, but not implemented yet.
 
 ## Build
 
@@ -114,6 +119,12 @@ dashboard video flags allow those modes.
   same heavy-motion caveat as 720p
 
 ## Controls
+
+Pre-connection menu:
+
+- `Enter`, `Space`, controller A, controller Start, or click `Connect`: connect
+  to the selected profile
+- `Esc` or controller B: return from a disconnected state to the profile menu
 
 Keyboard:
 

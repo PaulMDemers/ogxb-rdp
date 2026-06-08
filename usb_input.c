@@ -16,7 +16,10 @@ enum {
     XBRDP_USB_USAGE_F9 = 66,
     XBRDP_USB_USAGE_F10 = 67,
     XBRDP_USB_USAGE_F11 = 68,
-    XBRDP_USB_USAGE_F12 = 69
+    XBRDP_USB_USAGE_F12 = 69,
+    XBRDP_USB_USAGE_ENTER = 40,
+    XBRDP_USB_USAGE_ESCAPE = 41,
+    XBRDP_USB_USAGE_SPACE = 44
 };
 
 enum {
@@ -306,6 +309,13 @@ static void send_keyboard_usage(XbRdpSession *session,
     }
 
     if (session == 0) {
+        if (state != 0 && down) {
+            if (usage == XBRDP_USB_USAGE_ENTER || usage == XBRDP_USB_USAGE_SPACE) {
+                state->menu_accept_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_ESCAPE) {
+                state->menu_back_requested = true;
+            }
+        }
         return;
     }
 
@@ -560,6 +570,17 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
     if ((changed & XBRDP_XID_BUTTON_Y) != 0 &&
         (buttons & XBRDP_XID_BUTTON_Y) != 0) {
         cycle_controller_speed(slot->owner);
+    }
+
+    if (session == 0 && slot->owner != 0) {
+        if ((changed & (XBRDP_XID_BUTTON_A | XBRDP_XID_BUTTON_START)) != 0 &&
+            (buttons & (XBRDP_XID_BUTTON_A | XBRDP_XID_BUTTON_START)) != 0) {
+            slot->owner->menu_accept_requested = true;
+        }
+        if ((changed & XBRDP_XID_BUTTON_B) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_B) != 0) {
+            slot->owner->menu_back_requested = true;
+        }
     }
 
     if ((changed & XBRDP_XID_BUTTON_A) != 0) {
@@ -876,6 +897,30 @@ bool XbRdpUsbInput_TakeOverlayToggle(XbRdpUsbInputState *state)
     }
     requested = state->overlay_toggle_requested;
     state->overlay_toggle_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuAccept(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_accept_requested;
+    state->menu_accept_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuBack(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_back_requested;
+    state->menu_back_requested = false;
     return requested;
 }
 
