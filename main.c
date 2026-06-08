@@ -1820,6 +1820,172 @@ static const char *session_state_name(const XbRdpTlsMcsResult *tls_mcs, bool tls
     return XbRdpTlsStatus_Name(tls_mcs->status);
 }
 
+static const char *probe_failure_brief(XbRdpProbeStatus status)
+{
+    switch (status) {
+        case XBRDP_PROBE_OK:
+            return "ok";
+        case XBRDP_PROBE_CONNECT_FAILED:
+            return "tcp connect";
+        case XBRDP_PROBE_SEND_FAILED:
+            return "probe send";
+        case XBRDP_PROBE_RECV_FAILED:
+            return "probe recv";
+        case XBRDP_PROBE_BAD_TPKT:
+            return "bad TPKT";
+        case XBRDP_PROBE_BAD_X224:
+            return "bad X224";
+        case XBRDP_PROBE_NEGOTIATION_FAILURE:
+            return "server refused protocol";
+        case XBRDP_PROBE_NO_NEGOTIATION_DATA:
+            return "no negotiation data";
+        default:
+            return "unknown probe";
+    }
+}
+
+static void format_connect_failure(const XbRdpProbeResult *probe,
+                                   const XbRdpTlsMcsResult *tls_mcs,
+                                   bool tls_attempted,
+                                   char *message,
+                                   size_t message_size)
+{
+    if (message == NULL || message_size == 0) {
+        return;
+    }
+
+    if (probe == NULL) {
+        snprintf(message, message_size, "Connect failed: no probe result");
+        return;
+    }
+
+    if (probe->status != XBRDP_PROBE_OK) {
+        if (probe->status == XBRDP_PROBE_NEGOTIATION_FAILURE) {
+            snprintf(message,
+                     message_size,
+                     "Probe failed: %s 0x%08lx",
+                     probe_failure_brief(probe->status),
+                     (unsigned long)probe->failure_code);
+        } else if (probe->socket_error != 0) {
+            snprintf(message,
+                     message_size,
+                     "Probe failed: %s sock %d",
+                     probe_failure_brief(probe->status),
+                     probe->socket_error);
+        } else {
+            snprintf(message,
+                     message_size,
+                     "Probe failed: %s",
+                     probe_failure_brief(probe->status));
+        }
+        return;
+    }
+
+    if (probe->selected_protocol != XBRDP_PROTOCOL_SSL) {
+        snprintf(message,
+                 message_size,
+                 "Server selected %s; TLS required",
+                 XbRdpProtocol_Name(probe->selected_protocol));
+        return;
+    }
+
+    if (!tls_attempted || tls_mcs == NULL) {
+        snprintf(message, message_size, "Connect failed before TLS");
+        return;
+    }
+
+    switch (tls_mcs->status) {
+        case XBRDP_TLS_OK:
+            snprintf(message, message_size, "Connect failed: no session");
+            break;
+        case XBRDP_TLS_CONNECT_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: tcp connect sock %d",
+                     tls_mcs->socket_error);
+            break;
+        case XBRDP_TLS_NEGOTIATION_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: negotiate %s",
+                     probe_failure_brief(tls_mcs->negotiation.status));
+            break;
+        case XBRDP_TLS_ATTACH_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: attach %s",
+                     XbRdpMcsStatus_Name(tls_mcs->attach.status));
+            break;
+        case XBRDP_TLS_CHANNEL_JOIN_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: channel join %u",
+                     tls_mcs->join_count);
+            break;
+        case XBRDP_TLS_CLIENT_INFO_FAILED:
+            snprintf(message, message_size, "RDP failed: client info");
+            break;
+        case XBRDP_TLS_ACTIVATION_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: activation rsp %d",
+                     tls_mcs->activation_response_count);
+            break;
+        case XBRDP_TLS_SERVER_RESPONSE_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: server response %dB",
+                     tls_mcs->server_response_len);
+            break;
+        case XBRDP_TLS_WRITE_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: write tls %d sock %d",
+                     tls_mcs->tls_error,
+                     tls_mcs->socket_error);
+            break;
+        case XBRDP_TLS_READ_FAILED:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: read tls %d sock %d",
+                     tls_mcs->tls_error,
+                     tls_mcs->socket_error);
+            break;
+        default:
+            snprintf(message,
+                     message_size,
+                     "RDP failed: %s",
+                     XbRdpTlsStatus_Name(tls_mcs->status));
+            break;
+    }
+}
+
+static void format_session_disconnect(XbRdpTlsStatus read_status,
+                                      const XbRdpTlsMcsResult *tls_mcs,
+                                      char *message,
+                                      size_t message_size)
+{
+    if (message == NULL || message_size == 0) {
+        return;
+    }
+
+    if (tls_mcs != NULL &&
+        (read_status == XBRDP_TLS_READ_FAILED ||
+         read_status == XBRDP_TLS_WRITE_FAILED)) {
+        snprintf(message,
+                 message_size,
+                 "Disconnected: %s tls %d sock %d",
+                 XbRdpTlsStatus_Name(read_status),
+                 tls_mcs->tls_error,
+                 tls_mcs->socket_error);
+    } else {
+        snprintf(message,
+                 message_size,
+                 "Disconnected: %s",
+                 XbRdpTlsStatus_Name(read_status));
+    }
+}
+
 static uint32_t status_base_color(XbRdpProbeStatus status)
 {
     switch (status) {
@@ -2171,10 +2337,16 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 352, line, 1, 0xFFf4f7f2u);
 
-        snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
-                 XbRdpUsbInput_KeyboardCount(usb_input),
-                 XbRdpUsbInput_MouseCount(usb_input),
-                 XbRdpUsbInput_ControllerCount(usb_input));
+        if (app_state == XBRDP_APP_DISCONNECTED &&
+            menu_message != NULL &&
+            menu_message[0] != '\0') {
+            snprintf(line, sizeof(line), "Error     %.72s", menu_message);
+        } else {
+            snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
+                     XbRdpUsbInput_KeyboardCount(usb_input),
+                     XbRdpUsbInput_MouseCount(usb_input),
+                     XbRdpUsbInput_ControllerCount(usb_input));
+        }
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 376, line, 1, 0xFFf4f7f2u);
     }
@@ -3752,7 +3924,7 @@ int main(void)
     XbRdpConnectionProfile profiles[XBRDP_PROFILE_MAX];
     int profile_count = 0;
     int selected_profile = 0;
-    char menu_message[96] = "";
+    char menu_message[128] = "";
     XbRdpProfileEditor profile_editor;
     XbRdpAppState app_state = XBRDP_APP_PROFILE_MENU;
     bool tls_attempted = false;
@@ -4103,6 +4275,7 @@ int main(void)
 
         if (connect_requested && profile_count > 0) {
             app_state = XBRDP_APP_CONNECTING;
+            snprintf(menu_message, sizeof(menu_message), "Connecting: probe TLS MCS");
             render_local_shell_now(renderer,
                                    texture,
                                    frame,
@@ -4132,8 +4305,14 @@ int main(void)
                 last_render_pointer_update_count = -1;
                 last_render_overlay_mode = XBRDP_OVERLAY_HIDDEN;
                 direct_cursor.valid = false;
+                snprintf(menu_message, sizeof(menu_message), "Connected; waiting for desktop");
             } else {
                 app_state = XBRDP_APP_DISCONNECTED;
+                format_connect_failure(&probe,
+                                       &tls_mcs,
+                                       tls_attempted,
+                                       menu_message,
+                                       sizeof(menu_message));
             }
             last_planning_tick = 0;
             continue;
@@ -4170,6 +4349,10 @@ int main(void)
                 } else if (read_status == XBRDP_TLS_READ_TIMEOUT) {
                     break;
                 } else if (read_status != XBRDP_TLS_OK) {
+                    format_session_disconnect(read_status,
+                                              &tls_mcs,
+                                              menu_message,
+                                              sizeof(menu_message));
                     XbRdp_SessionClose(session);
                     session = NULL;
                     app_state = XBRDP_APP_DISCONNECTED;

@@ -226,6 +226,20 @@ shadow framebuffer first, then copied to video memory as finished dirty
 rectangles through `XVideoGetFB()`. SDL remains the fallback for scaled modes,
 unsupported video modes, and development smoke testing.
 
+## Troubleshooting
+
+The pre-connection menu keeps the last connection failure in the main status
+panel. Common messages:
+
+| Message | Likely cause |
+| --- | --- |
+| `Probe failed: tcp connect` | The Xbox cannot reach the host/port. Check IP, port 3389, firewall, and network isolation. |
+| `Probe failed: server refused protocol` | The server rejected the requested RDP security protocol. Try TLS with NLA disabled on the server. |
+| `Server selected Standard RDP; TLS required` | The server did not negotiate TLS. This client currently expects TLS transport. |
+| `RDP failed: client info` | The client-info/login packet was rejected or could not be built. Check profile fields and credentials. |
+| `RDP failed: activation` | The session reached the desktop activation phase but did not complete it. This often means an unsupported server response or server policy mismatch. |
+| `Disconnected: TLS read failed` | The session was established, then the socket/TLS stream failed. Check server sleep, Wi-Fi stability, and firewall resets. |
+
 ## Development Notes
 
 This is intentionally a narrow RDP implementation. FreeRDP and rdesktop are
