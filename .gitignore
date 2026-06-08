@@ -1,0 +1,39 @@
+# Local machine configuration and credentials
+rdp_config_local.h
+
+# nxdk build outputs
+*.obj
+*.d
+*.exe
+*.xbe
+*.iso
+bin/
+
+# Emulator captures and logs
+xemu*.png
+xemu*.txt
+xemu*.log
+
+# Local protocol dumps / scratch files
+tools/current_mcs.hex
+*.hex
+
+# Vendored source archives and generated third-party build outputs
+*.tar.gz
+third_party/**/*.obj
+third_party/**/*.d
+third_party/**/*.exe
+third_party/bearssl-0.6/T0/
+third_party/bearssl-0.6/build/
+third_party/bearssl-0.6/conf/
+third_party/bearssl-0.6/mk/
+third_party/bearssl-0.6/samples/
+third_party/bearssl-0.6/test/
+third_party/bearssl-0.6/tools/
+Doxyfile
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

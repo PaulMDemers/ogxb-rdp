@@ -1,0 +1,21 @@
+#ifndef XBRDP_INPUT_H
+#define XBRDP_INPUT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum {
+    XBRDP_POINTER_FLAG_MOVE = 0x0800,
+    XBRDP_POINTER_FLAG_BUTTON1 = 0x1000,
+    XBRDP_POINTER_FLAG_BUTTON2 = 0x2000,
+    XBRDP_POINTER_FLAG_BUTTON3 = 0x4000,
+    XBRDP_POINTER_FLAG_DOWN = 0x8000,
+    XBRDP_POINTER_FLAG_WHEEL = 0x0200,
+    XBRDP_KEYBOARD_FLAG_EXTENDED = 0x0100,
+    XBRDP_KEYBOARD_FLAG_DOWN = 0x4000,
+    XBRDP_KEYBOARD_FLAG_RELEASE = 0x8000
+};
+
+bool XbRdp_MapUsbKeyUsage(uint16_t usage, uint16_t *rdp, bool *extended);
+
+#endif
