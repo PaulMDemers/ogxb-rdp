@@ -25,7 +25,11 @@ enum {
     XBRDP_FB_WIDTH = XBRDP_DESKTOP_WIDTH,
     XBRDP_FB_HEIGHT = XBRDP_DESKTOP_HEIGHT,
     XBRDP_DIRTY_RECT_LIST_MAX = 128,
-    XBRDP_PROFILE_MAX = 8
+    XBRDP_PROFILE_MAX = 8,
+    XBRDP_CONNECT_PANEL_X = 24,
+    XBRDP_CONNECT_PANEL_Y = 24,
+    XBRDP_CONNECT_LOG_X = 48,
+    XBRDP_CONNECT_LOG_Y = 150
 };
 
 #ifndef XBRDP_PROFILE_PATH
@@ -2189,6 +2193,61 @@ static void fill_planning_texture(SDL_Texture *texture,
         }
     }
 
+    if (app_state == XBRDP_APP_CONNECTING) {
+        int panel_x = XBRDP_CONNECT_PANEL_X;
+        int panel_y = XBRDP_CONNECT_PANEL_Y;
+        int panel_w = width - panel_x * 2;
+        int panel_h = height - 88;
+
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          panel_x, panel_y, panel_w, panel_h, 0xFF070b0eu);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          panel_x, panel_y, panel_w, 3, 0xFF84c98au);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          panel_x, panel_y + panel_h - 3, panel_w, 3, 0xFF1b2932u);
+
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, 42, "Connection log", 2, 0xFFf4f7f2u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          50, 76,
+                          menu_message != NULL && menu_message[0] != '\0' ?
+                              menu_message : "Connecting to Remote Desktop",
+                          1, 0xFFb7c8bdu);
+
+        snprintf(line, sizeof(line), "Profile   %s",
+                 profile != NULL ? profile->name : "Default");
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, 100, line, 1, 0xFFf4f7f2u);
+        snprintf(line, sizeof(line), "Server    %s:%d",
+                 profile != NULL ? profile->host : XBRDP_SERVER_HOST,
+                 profile != NULL ? profile->port : XBRDP_SERVER_PORT);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, 122, line, 1, 0xFFf4f7f2u);
+
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, 144, width - 96, 2, 0xFF26313au);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 56, width - 96, 6, 0xFF26313au);
+        progress_x = 48 + (int)((frame * 17u) % (unsigned int)(width - 128));
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          progress_x, height - 56, 32, 6, 0xFF84c98au);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 32, "Handshake in progress", 1, 0xFFb7c8bdu);
+
+        if (width == XBRDP_FB_WIDTH && height == XBRDP_FB_HEIGHT) {
+            for (int y = 0; y < height; ++y) {
+                const uint32_t *src = (const uint32_t *)((const char *)pixels + y * pitch);
+                uint32_t *dst = rdp_framebuffer + y * XBRDP_FB_WIDTH;
+                for (int x = 0; x < width; ++x) {
+                    dst[x] = src[x] & 0x00ffffffu;
+                }
+            }
+        }
+
+        SDL_UnlockTexture(texture);
+        return;
+    }
+
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                       32, 34, width - 64, 92, 0xFF111820u);
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
@@ -3969,6 +4028,7 @@ static bool connect_profile(const XbRdpConnectionProfile *profile,
     }
     reset_remote_framebuffers(framebuffer_has_remote, framebuffer_dirty);
 
+    debugMoveCursor(XBRDP_CONNECT_LOG_X, XBRDP_CONNECT_LOG_Y);
     debugPrint("RDP profile. %s\n", profile->name);
     debugPrint("RDP server.. %s:%d\n", profile->host, profile->port);
 
