@@ -2965,6 +2965,32 @@ static void direct_copy_shadow_rect_to_video(uint32_t *dst_fb,
     }
 }
 
+static void direct_copy_remote_rect_to_shadow_and_video(uint32_t *dst_fb,
+                                                        int pitch_pixels,
+                                                        const XbRdpDirtyRect *rect)
+{
+    const uint32_t *src;
+    uint32_t *shadow_dst;
+    uint32_t *video_dst;
+    int width;
+
+    if (rect == NULL || !rect->valid || dst_fb == NULL || pitch_pixels <= 0) {
+        return;
+    }
+
+    width = rect->right - rect->left + 1;
+    src = rdp_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
+    shadow_dst = direct_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
+    video_dst = dst_fb + rect->top * pitch_pixels + rect->left;
+    for (int y = rect->top; y <= rect->bottom; ++y) {
+        memcpy(shadow_dst, src, (size_t)width * sizeof(uint32_t));
+        memcpy(video_dst, src, (size_t)width * sizeof(uint32_t));
+        src += XBRDP_FB_WIDTH;
+        shadow_dst += XBRDP_FB_WIDTH;
+        video_dst += pitch_pixels;
+    }
+}
+
 static void direct_copy_remote_rect_list_to_shadow(const XbRdpDirtyRectList *list)
 {
     if (list == NULL || list->count <= 0) {
@@ -2973,6 +2999,21 @@ static void direct_copy_remote_rect_list_to_shadow(const XbRdpDirtyRectList *lis
 
     for (int i = 0; i < list->count; ++i) {
         direct_copy_remote_rect_to_shadow(&list->rects[i]);
+    }
+}
+
+static void direct_copy_remote_rect_list_to_shadow_and_video(uint32_t *dst_fb,
+                                                             int pitch_pixels,
+                                                             const XbRdpDirtyRectList *list)
+{
+    if (list == NULL || list->count <= 0) {
+        return;
+    }
+
+    for (int i = 0; i < list->count; ++i) {
+        direct_copy_remote_rect_to_shadow_and_video(dst_fb,
+                                                    pitch_pixels,
+                                                    &list->rects[i]);
     }
 }
 
@@ -3220,6 +3261,7 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
     XbRdpDirtyRect new_cursor_rect;
     XbRdpDirtyRect overlay_rect;
     bool overlay_draw_needed = false;
+    bool cursor_draw_needed = false;
 
     if (fail_reason != NULL) {
         *fail_reason = 0;
@@ -3276,9 +3318,11 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
         dirty_rect_list_add_rect(&video_rects, &old_cursor_rect);
     }
 
-    if (pointer_changed ||
+    cursor_draw_needed =
+        pointer_changed ||
         dirty_rect_list_intersects(&video_rects, &new_cursor_rect) ||
-        (overlay_refresh && dirty_rect_intersects(&overlay_rect, &new_cursor_rect))) {
+        (overlay_refresh && dirty_rect_intersects(&overlay_rect, &new_cursor_rect));
+    if (cursor_draw_needed) {
         dirty_rect_list_add_rect(&compose_rects, &new_cursor_rect);
         dirty_rect_list_add_rect(&video_rects, &new_cursor_rect);
     }
@@ -3295,6 +3339,17 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
     }
 
     if (video_rects.count <= 0) {
+        return true;
+    }
+
+    if (!full_remote && !overlay_draw_needed && !cursor_draw_needed) {
+        direct_copy_remote_rect_list_to_shadow_and_video(dst_fb,
+                                                         vm.width,
+                                                         &video_rects);
+        XVideoFlushFB();
+        if (video_rect_count != NULL) {
+            *video_rect_count = video_rects.count;
+        }
         return true;
     }
 
