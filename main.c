@@ -1478,14 +1478,14 @@ static void perf_stats_note_direct_idle_skip(XbRdpPerfStats *stats)
     }
 }
 
-static void handle_input_event(const SDL_Event *e,
-                               XbRdpSession *session,
-                               XbRdpTlsMcsResult *tls_mcs,
-                               int *pointer_x,
-                               int *pointer_y)
+static XbRdpTlsStatus handle_input_event(const SDL_Event *e,
+                                         XbRdpSession *session,
+                                         XbRdpTlsMcsResult *tls_mcs,
+                                         int *pointer_x,
+                                         int *pointer_y)
 {
     if (e == NULL || session == NULL || pointer_x == NULL || pointer_y == NULL) {
-        return;
+        return XBRDP_TLS_OK;
     }
 
     switch (e->type) {
@@ -1505,19 +1505,18 @@ static void handle_input_event(const SDL_Event *e,
                                        0,
                                        XBRDP_FB_HEIGHT - 1);
             }
-            XbRdp_SessionSendPointerEvent(session,
-                                          XBRDP_POINTER_FLAG_MOVE,
-                                          (uint16_t)*pointer_x,
-                                          (uint16_t)*pointer_y,
-                                          tls_mcs);
-            break;
+            return XbRdp_SessionSendPointerEvent(session,
+                                                 XBRDP_POINTER_FLAG_MOVE,
+                                                 (uint16_t)*pointer_x,
+                                                 (uint16_t)*pointer_y,
+                                                 tls_mcs);
 
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP: {
             uint16_t flags = mouse_button_flag(e->button.button);
 
             if (flags == 0) {
-                break;
+                return XBRDP_TLS_OK;
             }
             *pointer_x = clamp_int(scale_coord(e->button.x,
                                                 g_display_width,
@@ -1532,12 +1531,11 @@ static void handle_input_event(const SDL_Event *e,
             if (e->type == SDL_MOUSEBUTTONDOWN) {
                 flags |= XBRDP_POINTER_FLAG_DOWN;
             }
-            XbRdp_SessionSendPointerEvent(session,
-                                          flags,
-                                          (uint16_t)*pointer_x,
-                                          (uint16_t)*pointer_y,
-                                          tls_mcs);
-            break;
+            return XbRdp_SessionSendPointerEvent(session,
+                                                 flags,
+                                                 (uint16_t)*pointer_x,
+                                                 (uint16_t)*pointer_y,
+                                                 tls_mcs);
         }
 
         case SDL_MOUSEWHEEL: {
@@ -1545,13 +1543,14 @@ static void handle_input_event(const SDL_Event *e,
 
             if (wheel != 0) {
                 uint16_t rotation = wheel > 0 ? 0x0078u : 0x0188u;
-                XbRdp_SessionSendPointerEvent(session,
-                                              (uint16_t)(XBRDP_POINTER_FLAG_WHEEL | rotation),
-                                              (uint16_t)*pointer_x,
-                                              (uint16_t)*pointer_y,
-                                              tls_mcs);
+                return XbRdp_SessionSendPointerEvent(
+                    session,
+                    (uint16_t)(XBRDP_POINTER_FLAG_WHEEL | rotation),
+                    (uint16_t)*pointer_x,
+                    (uint16_t)*pointer_y,
+                    tls_mcs);
             }
-            break;
+            return XBRDP_TLS_OK;
         }
 
         case SDL_KEYDOWN:
@@ -1562,20 +1561,20 @@ static void handle_input_event(const SDL_Event *e,
 
             if (e->key.repeat != 0 ||
                 !XbRdp_MapUsbKeyUsage((uint16_t)e->key.keysym.scancode, &key_code, &extended)) {
-                break;
+                return XBRDP_TLS_OK;
             }
 
             flags = e->type == SDL_KEYDOWN ? XBRDP_KEYBOARD_FLAG_DOWN : XBRDP_KEYBOARD_FLAG_RELEASE;
             if (extended) {
                 flags |= XBRDP_KEYBOARD_FLAG_EXTENDED;
             }
-            XbRdp_SessionSendKeyboardEvent(session, flags, key_code, tls_mcs);
-            break;
+            return XbRdp_SessionSendKeyboardEvent(session, flags, key_code, tls_mcs);
         }
 
         default:
             break;
     }
+    return XBRDP_TLS_OK;
 }
 
 static bool local_button_hit(int display_x,
@@ -3774,6 +3773,45 @@ static void reset_render_tracking(int *last_render_pointer_x,
     }
 }
 
+static bool session_status_should_disconnect(XbRdpTlsStatus status)
+{
+    return status != XBRDP_TLS_OK && status != XBRDP_TLS_READ_TIMEOUT;
+}
+
+static void disconnect_active_session(XbRdpSession **session,
+                                      XbRdpAppState *app_state,
+                                      XbRdpTlsStatus status,
+                                      const XbRdpTlsMcsResult *tls_mcs,
+                                      char *menu_message,
+                                      size_t menu_message_size,
+                                      bool *framebuffer_has_remote,
+                                      bool *framebuffer_dirty,
+                                      int *last_render_pointer_x,
+                                      int *last_render_pointer_y,
+                                      int *last_render_pointer_update_count,
+                                      XbRdpOverlayMode *last_render_overlay_mode,
+                                      unsigned int *last_direct_overlay_tick,
+                                      XbRdpDirectCursorState *direct_cursor,
+                                      XbRdpOverlayCache *overlay_cache)
+{
+    if (session != NULL && *session != NULL) {
+        XbRdp_SessionClose(*session);
+        *session = NULL;
+    }
+    if (app_state != NULL) {
+        *app_state = XBRDP_APP_DISCONNECTED;
+    }
+    format_session_disconnect(status, tls_mcs, menu_message, menu_message_size);
+    reset_remote_framebuffers(framebuffer_has_remote, framebuffer_dirty);
+    reset_render_tracking(last_render_pointer_x,
+                          last_render_pointer_y,
+                          last_render_pointer_update_count,
+                          last_render_overlay_mode,
+                          last_direct_overlay_tick,
+                          direct_cursor,
+                          overlay_cache);
+}
+
 static void log_probe_result(const XbRdpProbeResult *result)
 {
     uint8_t mcs_initial[768];
@@ -4091,6 +4129,7 @@ int main(void)
         XbRdpDirtyRect upload_rect;
         XbRdpDirtyRectList upload_rects;
         SDL_Event e;
+        XbRdpTlsStatus session_disconnect_status = XBRDP_TLS_OK;
         int input_count_before = tls_mcs.input_event_count;
         dirty_rect_reset(&upload_rect);
         dirty_rect_list_reset(&upload_rects);
@@ -4138,11 +4177,56 @@ int main(void)
                     continue;
                 }
             }
-            if (app_state == XBRDP_APP_SESSION) {
-                handle_input_event(&e, session, &tls_mcs, &pointer_x, &pointer_y);
+            if (app_state == XBRDP_APP_SESSION &&
+                session_disconnect_status == XBRDP_TLS_OK) {
+                XbRdpTlsStatus input_status =
+                    handle_input_event(&e, session, &tls_mcs, &pointer_x, &pointer_y);
+                if (session_status_should_disconnect(input_status)) {
+                    session_disconnect_status = input_status;
+                }
             }
         }
+        if (app_state == XBRDP_APP_SESSION &&
+            session_status_should_disconnect(session_disconnect_status)) {
+            disconnect_active_session(&session,
+                                      &app_state,
+                                      session_disconnect_status,
+                                      &tls_mcs,
+                                      menu_message,
+                                      sizeof(menu_message),
+                                      &framebuffer_has_remote,
+                                      &framebuffer_dirty,
+                                      &last_render_pointer_x,
+                                      &last_render_pointer_y,
+                                      &last_render_pointer_update_count,
+                                      &last_render_overlay_mode,
+                                      &last_direct_overlay_tick,
+                                      &direct_cursor,
+                                      &overlay_cache);
+            last_planning_tick = 0;
+            continue;
+        }
         XbRdpUsbInput_Poll(&usb_input, session, &tls_mcs, &pointer_x, &pointer_y, frame);
+        if (app_state == XBRDP_APP_SESSION &&
+            session_status_should_disconnect(tls_mcs.status)) {
+            disconnect_active_session(&session,
+                                      &app_state,
+                                      tls_mcs.status,
+                                      &tls_mcs,
+                                      menu_message,
+                                      sizeof(menu_message),
+                                      &framebuffer_has_remote,
+                                      &framebuffer_dirty,
+                                      &last_render_pointer_x,
+                                      &last_render_pointer_y,
+                                      &last_render_pointer_update_count,
+                                      &last_render_overlay_mode,
+                                      &last_direct_overlay_tick,
+                                      &direct_cursor,
+                                      &overlay_cache);
+            last_planning_tick = 0;
+            continue;
+        }
         if (XbRdpUsbInput_TakeOverlayToggle(&usb_input)) {
             cycle_overlay_mode(&overlay_mode);
         }
@@ -4464,21 +4548,21 @@ int main(void)
                 } else if (read_status == XBRDP_TLS_READ_TIMEOUT) {
                     break;
                 } else if (read_status != XBRDP_TLS_OK) {
-                    format_session_disconnect(read_status,
+                    disconnect_active_session(&session,
+                                              &app_state,
+                                              read_status,
                                               &tls_mcs,
                                               menu_message,
-                                              sizeof(menu_message));
-                    XbRdp_SessionClose(session);
-                    session = NULL;
-                    app_state = XBRDP_APP_DISCONNECTED;
-                    reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
-                    reset_render_tracking(&last_render_pointer_x,
-                                          &last_render_pointer_y,
-                                          &last_render_pointer_update_count,
-                                          &last_render_overlay_mode,
-                                          &last_direct_overlay_tick,
-                                          &direct_cursor,
-                                          &overlay_cache);
+                                              sizeof(menu_message),
+                                              &framebuffer_has_remote,
+                                              &framebuffer_dirty,
+                                              &last_render_pointer_x,
+                                              &last_render_pointer_y,
+                                              &last_render_pointer_update_count,
+                                              &last_render_overlay_mode,
+                                              &last_direct_overlay_tick,
+                                              &direct_cursor,
+                                              &overlay_cache);
                     last_planning_tick = 0;
                     break;
                 }
@@ -4493,8 +4577,27 @@ int main(void)
             if (session != NULL &&
                 !framebuffer_has_remote &&
                 tick - last_refresh_tick >= XBRDP_REMOTE_REFRESH_MS) {
-                XbRdp_SessionRequestRefresh(session, &tls_mcs);
-                last_refresh_tick = tick;
+                XbRdpTlsStatus refresh_status = XbRdp_SessionRequestRefresh(session, &tls_mcs);
+                if (session_status_should_disconnect(refresh_status)) {
+                    disconnect_active_session(&session,
+                                              &app_state,
+                                              refresh_status,
+                                              &tls_mcs,
+                                              menu_message,
+                                              sizeof(menu_message),
+                                              &framebuffer_has_remote,
+                                              &framebuffer_dirty,
+                                              &last_render_pointer_x,
+                                              &last_render_pointer_y,
+                                              &last_render_pointer_update_count,
+                                              &last_render_overlay_mode,
+                                              &last_direct_overlay_tick,
+                                              &direct_cursor,
+                                              &overlay_cache);
+                    last_planning_tick = 0;
+                } else {
+                    last_refresh_tick = tick;
+                }
             }
         }
         perf_stats_sample(&perf_stats, &tls_mcs, tick);
