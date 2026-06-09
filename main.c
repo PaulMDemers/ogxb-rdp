@@ -40,6 +40,14 @@ enum {
 #define XBRDP_PROFILE_FALLBACK_PATH "D:\\xbrdp_profiles.ini"
 #endif
 
+#ifndef XBRDP_BUILD_REV
+#define XBRDP_BUILD_REV "local"
+#endif
+
+#ifndef XBRDP_BUILD_PROFILE
+#define XBRDP_BUILD_PROFILE "480p"
+#endif
+
 typedef enum XbRdpOverlayMode {
     XBRDP_OVERLAY_FULL = 0,
     XBRDP_OVERLAY_PERF = 1,
@@ -50,6 +58,7 @@ typedef enum XbRdpOverlayMode {
 typedef enum XbRdpAppState {
     XBRDP_APP_PROFILE_MENU = 0,
     XBRDP_APP_PROFILE_EDIT,
+    XBRDP_APP_HELP,
     XBRDP_APP_CONNECTING,
     XBRDP_APP_SESSION,
     XBRDP_APP_DISCONNECTED
@@ -1212,6 +1221,8 @@ static const char *app_state_name(XbRdpAppState state)
             return "menu";
         case XBRDP_APP_PROFILE_EDIT:
             return "edit";
+        case XBRDP_APP_HELP:
+            return "help";
         case XBRDP_APP_CONNECTING:
             return "connecting";
         case XBRDP_APP_SESSION:
@@ -1652,7 +1663,8 @@ static bool handle_menu_event(const SDL_Event *e,
                               bool *reload_requested,
                               bool *edit_requested,
                               bool *new_requested,
-                              bool *delete_requested)
+                              bool *delete_requested,
+                              bool *help_requested)
 {
     if (e == NULL ||
         app_state == NULL ||
@@ -1662,12 +1674,23 @@ static bool handle_menu_event(const SDL_Event *e,
         reload_requested == NULL ||
         edit_requested == NULL ||
         new_requested == NULL ||
-        delete_requested == NULL) {
+        delete_requested == NULL ||
+        help_requested == NULL) {
         return false;
     }
 
     if (e->type == SDL_KEYDOWN && e->key.repeat == 0) {
         SDL_Scancode scancode = e->key.keysym.scancode;
+        if (*app_state == XBRDP_APP_HELP) {
+            if (scancode == SDL_SCANCODE_ESCAPE ||
+                scancode == SDL_SCANCODE_F1 ||
+                scancode == SDL_SCANCODE_RETURN ||
+                scancode == SDL_SCANCODE_KP_ENTER ||
+                scancode == SDL_SCANCODE_SPACE) {
+                *app_state = XBRDP_APP_PROFILE_MENU;
+                return true;
+            }
+        }
         if (*app_state == XBRDP_APP_PROFILE_MENU) {
             if (scancode == SDL_SCANCODE_UP) {
                 *menu_move_delta = -1;
@@ -1697,6 +1720,10 @@ static bool handle_menu_event(const SDL_Event *e,
                 *delete_requested = true;
                 return true;
             }
+            if (scancode == SDL_SCANCODE_F1) {
+                *help_requested = true;
+                return true;
+            }
         }
         if (scancode == SDL_SCANCODE_RETURN ||
             scancode == SDL_SCANCODE_KP_ENTER ||
@@ -1716,6 +1743,20 @@ static bool handle_menu_event(const SDL_Event *e,
 
     if (e->type == SDL_MOUSEBUTTONDOWN &&
         e->button.button == SDL_BUTTON_LEFT &&
+        *app_state == XBRDP_APP_HELP) {
+        *app_state = XBRDP_APP_PROFILE_MENU;
+        return true;
+    }
+
+    if (e->type == SDL_MOUSEBUTTONDOWN &&
+        e->button.button == SDL_BUTTON_RIGHT &&
+        *app_state == XBRDP_APP_HELP) {
+        *app_state = XBRDP_APP_PROFILE_MENU;
+        return true;
+    }
+
+    if (e->type == SDL_MOUSEBUTTONDOWN &&
+        e->button.button == SDL_BUTTON_LEFT &&
         (*app_state == XBRDP_APP_PROFILE_MENU ||
          *app_state == XBRDP_APP_DISCONNECTED)) {
         if (local_button_hit(e->button.x, e->button.y, 72, 400, 148, 24)) {
@@ -1725,6 +1766,11 @@ static bool handle_menu_event(const SDL_Event *e,
         if (*app_state == XBRDP_APP_PROFILE_MENU &&
             local_button_hit(e->button.x, e->button.y, 232, 400, 148, 24)) {
             *edit_requested = true;
+            return true;
+        }
+        if (*app_state == XBRDP_APP_PROFILE_MENU &&
+            local_button_hit(e->button.x, e->button.y, 392, 400, 148, 24)) {
+            *help_requested = true;
             return true;
         }
     }
@@ -2260,8 +2306,17 @@ static void fill_planning_texture(SDL_Texture *texture,
                           "Select a Remote Desktop profile" :
                       app_state == XBRDP_APP_PROFILE_EDIT ?
                           "Edit Remote Desktop profile" :
+                      app_state == XBRDP_APP_HELP ?
+                          "Controls, storage, and build details" :
                           "Original Xbox Remote Desktop",
                       1, 0xFFb7c8bdu);
+    snprintf(line,
+             sizeof(line),
+             "build %s %s",
+             XBRDP_BUILD_PROFILE,
+             XBRDP_BUILD_REV);
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      width - 190, 56, line, 1, 0xFF82928bu);
 
     snprintf(video_line,
              sizeof(video_line),
@@ -2293,7 +2348,24 @@ static void fill_planning_texture(SDL_Texture *texture,
     snprintf(network_line, sizeof(network_line), "Network   %d dhcp    %s", net_status,
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
 #endif
-    if (app_state == XBRDP_APP_PROFILE_MENU) {
+    if (app_state == XBRDP_APP_HELP) {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 184, "Controls", 1, 0xFFf4f7f2u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 212, "Enter/A or click Connect starts the selected profile", 1, 0xFFc7d5ceu);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 236, "F2/X edit  F3/Y new  Del/Black delete", 1, 0xFFc7d5ceu);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 260, "F5 save profiles  F6 reload profiles", 1, 0xFFc7d5ceu);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 284, "F9/F10 mouse speed  F11 reset  F12 overlay", 1, 0xFFc7d5ceu);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 320, "Files", 1, 0xFFf4f7f2u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 348, "Profiles save to E:\\xbrdp_profiles.ini", 1, 0xFFc7d5ceu);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 372, "Fallback profile file can live beside the XBE on D:", 1, 0xFFc7d5ceu);
+    } else if (app_state == XBRDP_APP_PROFILE_MENU) {
         int first_profile = selected_profile - 1;
         if (first_profile < 0) {
             first_profile = 0;
@@ -2395,7 +2467,7 @@ static void fill_planning_texture(SDL_Texture *texture,
                           88, 214, line, 1, 0xFFf4f7f2u);
     }
 
-    if (app_state != XBRDP_APP_PROFILE_EDIT) {
+    if (app_state != XBRDP_APP_PROFILE_EDIT && app_state != XBRDP_APP_HELP) {
         snprintf(line, sizeof(line), "Server    %s:%d",
                  profile != NULL ? profile->host : XBRDP_SERVER_HOST,
                  profile != NULL ? profile->port : XBRDP_SERVER_PORT);
@@ -2436,6 +2508,11 @@ static void fill_planning_texture(SDL_Texture *texture,
         progress_x = 72 + (int)((frame * 17u) % (unsigned int)(width - 176));
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                           progress_x, 400, 32, 6, 0xFF84c98au);
+    } else if (app_state == XBRDP_APP_HELP) {
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          72, 400, 148, 24, 0xFF294238u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          100, 405, "Back", 1, 0xFFf4f7f2u);
     } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
         texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 400, 148, 24, 0xFF294238u);
@@ -2454,6 +2531,10 @@ static void fill_planning_texture(SDL_Texture *texture,
                           232, 400, 148, 24, 0xFF202830u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           284, 405, "Edit", 1, 0xFFf4f7f2u);
+        texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
+                          392, 400, 148, 24, 0xFF202830u);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          444, 405, "Help", 1, 0xFFf4f7f2u);
     }
 
     if (menu_message != NULL && menu_message[0] != '\0') {
@@ -2463,10 +2544,13 @@ static void fill_planning_texture(SDL_Texture *texture,
 
     if (app_state == XBRDP_APP_PROFILE_MENU) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 32, "F2/X edit  F3/Y new  Del/Black delete  Enter/A connect", 1, 0xFFb7c8bdu);
+                          48, height - 32, "F1/White help  F2/X edit  F3/Y new  Enter/A connect", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Type edit  Tab/S+Tab field  Home/End jump  F5 save", 1, 0xFFb7c8bdu);
+    } else if (app_state == XBRDP_APP_HELP) {
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          48, height - 32, "Esc/B/Right-click returns to profiles", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_DISCONNECTED) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Enter/A reconnects; Esc/B returns to menu", 1, 0xFFb7c8bdu);
@@ -4183,6 +4267,7 @@ int main(void)
         bool edit_requested = false;
         bool new_requested = false;
         bool delete_requested = false;
+        bool help_requested = false;
         bool cancel_edit_requested = false;
         int menu_move_delta = 0;
         XbRdpOverlayMode render_overlay_mode;
@@ -4220,8 +4305,10 @@ int main(void)
                                       &reload_requested,
                                       &edit_requested,
                                       &new_requested,
-                                      &delete_requested)) {
-                    if (old_app_state == XBRDP_APP_DISCONNECTED &&
+                                      &delete_requested,
+                                      &help_requested)) {
+                    if ((old_app_state == XBRDP_APP_DISCONNECTED ||
+                         old_app_state == XBRDP_APP_HELP) &&
                         app_state == XBRDP_APP_PROFILE_MENU) {
                         menu_message[0] = '\0';
                         reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
@@ -4299,6 +4386,7 @@ int main(void)
             bool usb_edit = XbRdpUsbInput_TakeMenuEdit(&usb_input);
             bool usb_new = XbRdpUsbInput_TakeMenuNew(&usb_input);
             bool usb_delete = XbRdpUsbInput_TakeMenuDelete(&usb_input);
+            bool usb_help = XbRdpUsbInput_TakeMenuHelp(&usb_input);
             bool usb_backspace = XbRdpUsbInput_TakeMenuBackspace(&usb_input);
             bool usb_tab = XbRdpUsbInput_TakeMenuTab(&usb_input);
             bool usb_reverse_tab = XbRdpUsbInput_TakeMenuReverseTab(&usb_input);
@@ -4366,11 +4454,18 @@ int main(void)
                         cancel_edit_requested = true;
                         last_planning_tick = 0;
                     }
+                } else if (app_state == XBRDP_APP_HELP) {
+                    if (usb_accept || usb_back || usb_help || usb_left_click || usb_right_click) {
+                        app_state = XBRDP_APP_PROFILE_MENU;
+                        menu_message[0] = '\0';
+                        last_planning_tick = 0;
+                    }
                 } else {
                     menu_move_delta += usb_move;
                     edit_requested = edit_requested || usb_edit;
                     new_requested = new_requested || usb_new;
                     delete_requested = delete_requested || usb_delete;
+                    help_requested = help_requested || usb_help;
                     if (usb_accept &&
                         (app_state == XBRDP_APP_PROFILE_MENU ||
                          app_state == XBRDP_APP_DISCONNECTED)) {
@@ -4463,6 +4558,12 @@ int main(void)
             } else {
                 snprintf(menu_message, sizeof(menu_message), "Delete failed");
             }
+            last_planning_tick = 0;
+        }
+
+        if (app_state == XBRDP_APP_PROFILE_MENU && help_requested) {
+            app_state = XBRDP_APP_HELP;
+            snprintf(menu_message, sizeof(menu_message), "Help");
             last_planning_tick = 0;
         }
 

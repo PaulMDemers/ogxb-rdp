@@ -1,4 +1,5 @@
 XBRDP_PROFILE ?= 480p
+XBRDP_BUILD_REV ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 ifeq ($(XBRDP_PROFILE),720p)
 XBE_TITLE = xbrdp_client_720p
@@ -34,6 +35,7 @@ NXDK_NET = y
 NXDK_USB_ENABLE_HID = y
 CFLAGS += -I$(CURDIR) -I$(BEARSSL_DIR)/inc -I$(BEARSSL_DIR)/src
 CFLAGS += -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0
+CFLAGS += -DXBRDP_BUILD_REV=\"$(XBRDP_BUILD_REV)\" -DXBRDP_BUILD_PROFILE=\"$(XBRDP_PROFILE)\"
 
 LOCAL_HEADERS = $(CURDIR)/rdp_config.h $(CURDIR)/rdp_input.h $(CURDIR)/rdp_mcs.h \
 	$(CURDIR)/rdp_negotiation.h $(CURDIR)/rdp_pdu.h $(CURDIR)/rdp_tls.h \

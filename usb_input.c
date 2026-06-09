@@ -13,6 +13,7 @@ enum {
     XBRDP_HID_BOOT_KEYBOARD = 1,
     XBRDP_HID_BOOT_MOUSE = 2,
     XBRDP_HID_BOOT_PROTOCOL = 0,
+    XBRDP_USB_USAGE_F1 = 58,
     XBRDP_USB_USAGE_F5 = 62,
     XBRDP_USB_USAGE_F6 = 63,
     XBRDP_USB_USAGE_F2 = 59,
@@ -413,6 +414,8 @@ static void send_keyboard_usage(XbRdpSession *session,
                 state->menu_home_requested = true;
             } else if (usage == XBRDP_USB_USAGE_END) {
                 state->menu_end_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_F1) {
+                state->menu_help_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F2) {
                 state->menu_edit_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F3) {
@@ -733,6 +736,10 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
         if ((changed & XBRDP_XID_BUTTON_BLACK) != 0 &&
             (buttons & XBRDP_XID_BUTTON_BLACK) != 0) {
             slot->owner->menu_delete_requested = true;
+        }
+        if ((changed & XBRDP_XID_BUTTON_WHITE) != 0 &&
+            (buttons & XBRDP_XID_BUTTON_WHITE) != 0) {
+            slot->owner->menu_help_requested = true;
         }
     }
 
@@ -1144,6 +1151,18 @@ bool XbRdpUsbInput_TakeMenuDelete(XbRdpUsbInputState *state)
     }
     requested = state->menu_delete_requested;
     state->menu_delete_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeMenuHelp(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+    requested = state->menu_help_requested;
+    state->menu_help_requested = false;
     return requested;
 }
 

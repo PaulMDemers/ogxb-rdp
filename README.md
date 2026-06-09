@@ -118,6 +118,9 @@ the profile targets also copy named executables:
 - `bin/xbrdp_client_720p.xbe`
 - `bin/xbrdp_client_1080i.xbe`
 
+The pre-connection menu shows the build profile and git revision in the header,
+which makes hardware screenshots easier to match to the exact binary under test.
+
 Generated XBEs, ISOs, object files, dependency files, emulator screenshots, and
 local configuration are ignored by Git.
 
@@ -161,6 +164,7 @@ testing unless you specifically want to validate high-resolution behavior.
 
 Pre-connection menu:
 
+- `F1`, controller White, or click `Help`: open Help/About
 - Up/down arrows or controller D-pad up/down: select a profile
 - USB mouse: move the local pointer, click profile rows and buttons
 - `Enter`, `Space`, controller A, controller Start, or click `Connect`: connect

@@ -72,6 +72,7 @@ typedef struct XbRdpUsbInputState {
     bool menu_edit_requested;
     bool menu_new_requested;
     bool menu_delete_requested;
+    bool menu_help_requested;
     bool menu_backspace_requested;
     bool menu_tab_requested;
     bool menu_reverse_tab_requested;
@@ -113,6 +114,7 @@ bool XbRdpUsbInput_TakeMenuReload(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuEdit(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuNew(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuDelete(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeMenuHelp(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuBackspace(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuTab(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuReverseTab(XbRdpUsbInputState *state);
