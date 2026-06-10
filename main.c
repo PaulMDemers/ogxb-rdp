@@ -221,6 +221,7 @@ static int g_display_height = XBRDP_DISPLAY_HEIGHT;
 static int g_display_requested_width = XBRDP_DISPLAY_WIDTH;
 static int g_display_requested_height = XBRDP_DISPLAY_HEIGHT;
 static bool g_display_fallback_used = false;
+static bool g_direct_remote_fast_copy = XBRDP_DIRECT_REMOTE_FAST_COPY != 0;
 static XbRdpVideoDiag g_video_diag;
 
 static const unsigned char overlay_font[] = {
@@ -594,6 +595,11 @@ static const char *menu_present_path_name(void)
         return "direct";
     }
     return "sdl-scale";
+}
+
+static const char *render_copy_mode_name(void)
+{
+    return g_direct_remote_fast_copy ? "fast" : "crisp";
 }
 
 static void cycle_overlay_mode(XbRdpOverlayMode *mode)
@@ -1239,6 +1245,9 @@ static bool handle_local_keydown(SDL_Scancode scancode,
                                  XbRdpUsbInputState *usb_input)
 {
     switch (scancode) {
+        case SDL_SCANCODE_F8:
+            g_direct_remote_fast_copy = !g_direct_remote_fast_copy;
+            return true;
         case SDL_SCANCODE_F9:
             XbRdpUsbInput_AdjustMouseSpeed(usb_input, -25);
             return true;
@@ -1258,7 +1267,8 @@ static bool handle_local_keydown(SDL_Scancode scancode,
 
 static bool is_local_key(SDL_Scancode scancode)
 {
-    return scancode == SDL_SCANCODE_F9 ||
+    return scancode == SDL_SCANCODE_F8 ||
+           scancode == SDL_SCANCODE_F9 ||
            scancode == SDL_SCANCODE_F10 ||
            scancode == SDL_SCANCODE_F11 ||
            scancode == SDL_SCANCODE_F12;
@@ -2334,6 +2344,9 @@ static void fill_planning_texture(SDL_Texture *texture,
              g_video_diag.allow_1080i ? 1 : 0);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 136, video_line, 1, 0xFF9fb0a7u);
+    snprintf(line, sizeof(line), "Render %s copy  F8 toggles", render_copy_mode_name());
+    texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                      48, 148, line, 1, 0xFF9fb0a7u);
 
     texture_fill_rect((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 160, width - 96, 272, 0xFF10161cu);
@@ -2358,7 +2371,7 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           88, 260, "F5 save profiles  F6 reload profiles", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 284, "Y pad speed  F9/F10 mouse speed  F11 reset", 1, 0xFFc7d5ceu);
+                          88, 284, "F8 render mode  Y pad speed  F9/F10 mouse speed", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 320, "Files", 1, 0xFFf4f7f2u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
@@ -2540,7 +2553,7 @@ static void fill_planning_texture(SDL_Texture *texture,
 
     if (app_state == XBRDP_APP_PROFILE_MENU) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 32, "F1/White help  F2/X edit  F3/Start+X new  Y speed", 1, 0xFFb7c8bdu);
+                          48, height - 32, "F8 render  F1/White help  F2/X edit  F3/Start+X new", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Type edit  Tab/S+Tab field  Home/End jump  F5 save", 1, 0xFFb7c8bdu);
@@ -3338,8 +3351,10 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
         return true;
     }
 
-#if XBRDP_DIRECT_REMOTE_FAST_COPY
-    if (!full_remote && !overlay_draw_needed && !cursor_draw_needed) {
+    if (g_direct_remote_fast_copy &&
+        !full_remote &&
+        !overlay_draw_needed &&
+        !cursor_draw_needed) {
         direct_copy_remote_rect_list_to_shadow_and_video(dst_fb,
                                                          vm.width,
                                                          &video_rects);
@@ -3349,7 +3364,6 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
         }
         return true;
     }
-#endif
 
     direct_copy_remote_rect_list_to_shadow(&compose_rects);
     if (overlay_draw_needed) {
@@ -3777,12 +3791,13 @@ static void draw_perf_overlay(XbRdpOverlayTarget *target,
              tls_mcs != NULL ? tls_mcs->server_response.fastpath_compression_flags : 0);
     overlay_draw_text(target, 16, 216, line, 1, text_color);
 
-    snprintf(line, sizeof(line), "MODE REQ %dx%d RDP %dx%d%s",
+    snprintf(line, sizeof(line), "MODE REQ %dx%d RDP %dx%d%s COPY %s",
              g_display_requested_width,
              g_display_requested_height,
              XBRDP_DESKTOP_WIDTH,
              XBRDP_DESKTOP_HEIGHT,
-             g_display_fallback_used ? " FALLBACK" : "");
+             g_display_fallback_used ? " FALLBACK" : "",
+             render_copy_mode_name());
     overlay_draw_text(target, 16, 236, line, 1, text_color);
 }
 
@@ -4336,7 +4351,17 @@ int main(void)
             if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) &&
                 is_local_key(e.key.keysym.scancode)) {
                 if (e.type == SDL_KEYDOWN && e.key.repeat == 0) {
+                    bool render_fast_before = g_direct_remote_fast_copy;
                     handle_local_keydown(e.key.keysym.scancode, &overlay_mode, &usb_input);
+                    if (g_direct_remote_fast_copy != render_fast_before) {
+                        snprintf(menu_message,
+                                 sizeof(menu_message),
+                                 "Render copy mode: %s",
+                                 render_copy_mode_name());
+                        last_planning_tick = 0;
+                        last_direct_overlay_tick = 0;
+                        overlay_cache.valid = false;
+                    }
                 }
                 continue;
             }
@@ -4439,6 +4464,16 @@ int main(void)
         }
         if (XbRdpUsbInput_TakeOverlayToggle(&usb_input)) {
             cycle_overlay_mode(&overlay_mode);
+        }
+        if (XbRdpUsbInput_TakeRenderToggle(&usb_input)) {
+            g_direct_remote_fast_copy = !g_direct_remote_fast_copy;
+            snprintf(menu_message,
+                     sizeof(menu_message),
+                     "Render copy mode: %s",
+                     render_copy_mode_name());
+            last_planning_tick = 0;
+            last_direct_overlay_tick = 0;
+            overlay_cache.valid = false;
         }
         {
             bool usb_accept = XbRdpUsbInput_TakeMenuAccept(&usb_input);

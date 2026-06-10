@@ -173,6 +173,7 @@ Pre-connection menu:
 - `F3` or controller Start+X: create a new profile
 - `Delete` or controller Black: delete the selected profile
 - Controller Y: cycle controller pointer speed
+- `F8`: toggle direct render copy mode between crisp and fast
 - `F5`: save the current loaded profile list to `E:\xbrdp_profiles.ini`
 - `F6`: reload profiles from disk
 - `Esc` or controller B: return from a disconnected state to the profile menu
@@ -196,6 +197,7 @@ Keyboard:
   scancodes, including modifiers, arrows, navigation keys, function keys,
   Windows keys, and the menu/application key.
 - `F12`: cycle diagnostic overlay mode
+- `F8`: toggle direct render copy mode between crisp and fast
 - `F9`: decrease USB mouse speed
 - `F10`: increase USB mouse speed
 - `F11`: reset USB mouse speed
@@ -235,6 +237,13 @@ framebuffer path. Remote pixels, overlays, and the cursor are composed into a
 shadow framebuffer first, then copied to video memory as finished dirty
 rectangles through `XVideoGetFB()`. SDL remains the fallback for scaled modes,
 unsupported video modes, and development smoke testing.
+
+Direct mode has two runtime copy modes:
+
+- `crisp`: default; preserves the earlier sharper output path.
+- `fast`: toggled with `F8`; copies remote-only dirty rectangles to shadow and
+  video memory in one pass. This can feel smoother at high resolutions, but may
+  look softer on some displays/adapters.
 
 ## Troubleshooting
 

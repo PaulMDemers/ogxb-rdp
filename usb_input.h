@@ -64,6 +64,7 @@ typedef struct XbRdpUsbInputState {
     unsigned long controller_report_count;
     unsigned long controller_event_count;
     bool overlay_toggle_requested;
+    bool render_toggle_requested;
     bool menu_accept_requested;
     bool menu_back_requested;
     int menu_move_delta;
@@ -106,6 +107,7 @@ unsigned long XbRdpUsbInput_EventCount(const XbRdpUsbInputState *state);
 unsigned long XbRdpUsbInput_ControllerReportCount(const XbRdpUsbInputState *state);
 unsigned long XbRdpUsbInput_ControllerEventCount(const XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeOverlayToggle(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeRenderToggle(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuAccept(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuBack(XbRdpUsbInputState *state);
 int XbRdpUsbInput_TakeMenuMove(XbRdpUsbInputState *state);

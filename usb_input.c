@@ -16,6 +16,7 @@ enum {
     XBRDP_USB_USAGE_F1 = 58,
     XBRDP_USB_USAGE_F5 = 62,
     XBRDP_USB_USAGE_F6 = 63,
+    XBRDP_USB_USAGE_F8 = 65,
     XBRDP_USB_USAGE_F2 = 59,
     XBRDP_USB_USAGE_F3 = 60,
     XBRDP_USB_USAGE_F9 = 66,
@@ -374,9 +375,12 @@ static void send_keyboard_usage(XbRdpSession *session,
     uint16_t flags = down ? XBRDP_KEYBOARD_FLAG_DOWN : XBRDP_KEYBOARD_FLAG_RELEASE;
     bool extended = false;
 
-    if (usage >= XBRDP_USB_USAGE_F9 && usage <= XBRDP_USB_USAGE_F12) {
+    if (usage == XBRDP_USB_USAGE_F8 ||
+        (usage >= XBRDP_USB_USAGE_F9 && usage <= XBRDP_USB_USAGE_F12)) {
         if (state != 0 && down) {
-            if (usage == XBRDP_USB_USAGE_F9) {
+            if (usage == XBRDP_USB_USAGE_F8) {
+                state->render_toggle_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_F9) {
                 XbRdpUsbInput_AdjustMouseSpeed(state, -XBRDP_MOUSE_SPEED_STEP);
             } else if (usage == XBRDP_USB_USAGE_F10) {
                 XbRdpUsbInput_AdjustMouseSpeed(state, XBRDP_MOUSE_SPEED_STEP);
@@ -1054,6 +1058,19 @@ bool XbRdpUsbInput_TakeOverlayToggle(XbRdpUsbInputState *state)
     }
     requested = state->overlay_toggle_requested;
     state->overlay_toggle_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeRenderToggle(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+
+    requested = state->render_toggle_requested;
+    state->render_toggle_requested = false;
     return requested;
 }
 
