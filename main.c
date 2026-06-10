@@ -132,6 +132,7 @@ typedef struct XbRdpPerfStats {
     unsigned long direct_present_fail_count;
     unsigned long direct_present_idle_skip_count;
     unsigned long direct_video_rect_total;
+    unsigned long direct_fast_copy_present_count;
     unsigned long last_render_frame_count;
     unsigned long last_render_skip_count;
     unsigned long last_direct_present_count;
@@ -222,6 +223,7 @@ static int g_display_requested_width = XBRDP_DISPLAY_WIDTH;
 static int g_display_requested_height = XBRDP_DISPLAY_HEIGHT;
 static bool g_display_fallback_used = false;
 static bool g_direct_remote_fast_copy = XBRDP_DIRECT_REMOTE_FAST_COPY != 0;
+static unsigned long g_render_copy_toggle_count = 0;
 static XbRdpVideoDiag g_video_diag;
 
 static const unsigned char overlay_font[] = {
@@ -600,6 +602,12 @@ static const char *menu_present_path_name(void)
 static const char *render_copy_mode_name(void)
 {
     return g_direct_remote_fast_copy ? "fast" : "crisp";
+}
+
+static void toggle_render_copy_mode(void)
+{
+    g_direct_remote_fast_copy = !g_direct_remote_fast_copy;
+    ++g_render_copy_toggle_count;
 }
 
 static void cycle_overlay_mode(XbRdpOverlayMode *mode)
@@ -1246,7 +1254,7 @@ static bool handle_local_keydown(SDL_Scancode scancode,
 {
     switch (scancode) {
         case SDL_SCANCODE_F8:
-            g_direct_remote_fast_copy = !g_direct_remote_fast_copy;
+            toggle_render_copy_mode();
             return true;
         case SDL_SCANCODE_F9:
             XbRdpUsbInput_AdjustMouseSpeed(usb_input, -25);
@@ -3175,7 +3183,7 @@ static void direct_add_overlay_bounds(XbRdpDirtyRect *rect, XbRdpOverlayMode mod
     } else if (mode == XBRDP_OVERLAY_PERF) {
         dirty_rect_add_bounds(rect, 8, 8, 623, 283);
     } else if (mode == XBRDP_OVERLAY_MINIMAL) {
-        dirty_rect_add_bounds(rect, 8, 8, 439, 63);
+        dirty_rect_add_bounds(rect, 8, 8, 559, 63);
     }
 }
 
@@ -3253,7 +3261,7 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
                                  bool tls_attempted,
                                  int net_status,
                                  const XbRdpUsbInputState *usb_input,
-                                 const XbRdpPerfStats *perf,
+                                 XbRdpPerfStats *perf,
                                  const XbRdpPointerImage *cursor,
                                  int pointer_x,
                                  int pointer_y,
@@ -3359,6 +3367,9 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
                                                          vm.width,
                                                          &video_rects);
         XVideoFlushFB();
+        if (perf != NULL) {
+            ++perf->direct_fast_copy_present_count;
+        }
         if (video_rect_count != NULL) {
             *video_rect_count = video_rects.count;
         }
@@ -3646,22 +3657,22 @@ static void draw_minimal_overlay(XbRdpOverlayTarget *target,
     char line[128];
     uint32_t text_color = 0x00ffffffu;
 
-    overlay_fill_rect(target, 8, 8, 432, 56, 0x00000000u, 160);
+    overlay_fill_rect(target, 8, 8, 552, 56, 0x00000000u, 160);
     snprintf(line, sizeof(line), "NET %d %s IP %s",
              net_status,
              session_state_name(tls_mcs, tls_attempted),
              ip4addr_ntoa(netif_ip4_addr(g_pnetif)));
     overlay_draw_text(target, 16, 16, line, 1, text_color);
 
-    snprintf(line, sizeof(line), "UPD %d P%d IN %d  K%d M%d C%d S%d/P%d",
+    snprintf(line, sizeof(line), "UPD %d P%d IN %d  K%d M%d C%d COPY %c T%lu",
              tls_mcs != NULL ? tls_mcs->update_pdu_count : 0,
              tls_mcs != NULL ? tls_mcs->pointer_update_count : 0,
              tls_mcs != NULL ? tls_mcs->input_event_count : 0,
              XbRdpUsbInput_KeyboardCount(usb_input),
              XbRdpUsbInput_MouseCount(usb_input),
              XbRdpUsbInput_ControllerCount(usb_input),
-             XbRdpUsbInput_MouseSpeedPercent(usb_input),
-             XbRdpUsbInput_ControllerSpeedPercent(usb_input));
+             g_direct_remote_fast_copy ? 'F' : 'C',
+             g_render_copy_toggle_count);
     overlay_draw_text(target, 16, 36, line, 1, text_color);
 }
 
@@ -3791,13 +3802,15 @@ static void draw_perf_overlay(XbRdpOverlayTarget *target,
              tls_mcs != NULL ? tls_mcs->server_response.fastpath_compression_flags : 0);
     overlay_draw_text(target, 16, 216, line, 1, text_color);
 
-    snprintf(line, sizeof(line), "MODE REQ %dx%d RDP %dx%d%s COPY %s",
+    snprintf(line, sizeof(line), "MODE REQ %dx%d RDP %dx%d%s COPY %s T%lu F%lu",
              g_display_requested_width,
              g_display_requested_height,
              XBRDP_DESKTOP_WIDTH,
              XBRDP_DESKTOP_HEIGHT,
              g_display_fallback_used ? " FALLBACK" : "",
-             render_copy_mode_name());
+             render_copy_mode_name(),
+             g_render_copy_toggle_count,
+             perf != NULL ? perf->direct_fast_copy_present_count : 0);
     overlay_draw_text(target, 16, 236, line, 1, text_color);
 }
 
@@ -4466,7 +4479,7 @@ int main(void)
             cycle_overlay_mode(&overlay_mode);
         }
         if (XbRdpUsbInput_TakeRenderToggle(&usb_input)) {
-            g_direct_remote_fast_copy = !g_direct_remote_fast_copy;
+            toggle_render_copy_mode();
             snprintf(menu_message,
                      sizeof(menu_message),
                      "Render copy mode: %s",
