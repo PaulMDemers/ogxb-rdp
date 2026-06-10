@@ -224,6 +224,7 @@ static int g_display_requested_height = XBRDP_DISPLAY_HEIGHT;
 static bool g_display_fallback_used = false;
 static bool g_direct_remote_fast_copy = XBRDP_DIRECT_REMOTE_FAST_COPY != 0;
 static unsigned long g_render_copy_toggle_count = 0;
+static unsigned int g_render_copy_notice_until = 0;
 static XbRdpVideoDiag g_video_diag;
 
 static const unsigned char overlay_font[] = {
@@ -604,10 +605,11 @@ static const char *render_copy_mode_name(void)
     return g_direct_remote_fast_copy ? "fast" : "crisp";
 }
 
-static void toggle_render_copy_mode(void)
+static void toggle_render_copy_mode(unsigned int tick)
 {
     g_direct_remote_fast_copy = !g_direct_remote_fast_copy;
     ++g_render_copy_toggle_count;
+    g_render_copy_notice_until = tick + 1200u;
 }
 
 static void cycle_overlay_mode(XbRdpOverlayMode *mode)
@@ -627,10 +629,17 @@ static void cycle_overlay_mode(XbRdpOverlayMode *mode)
 }
 
 static XbRdpOverlayMode effective_overlay_mode(bool framebuffer_has_remote,
-                                               XbRdpOverlayMode requested_mode)
+                                               XbRdpOverlayMode requested_mode,
+                                               unsigned int tick)
 {
     if (!framebuffer_has_remote && requested_mode == XBRDP_OVERLAY_MINIMAL) {
         return XBRDP_OVERLAY_HIDDEN;
+    }
+    if (framebuffer_has_remote &&
+        requested_mode == XBRDP_OVERLAY_HIDDEN &&
+        g_render_copy_notice_until != 0 &&
+        (int)(g_render_copy_notice_until - tick) > 0) {
+        return XBRDP_OVERLAY_MINIMAL;
     }
     return requested_mode;
 }
@@ -1250,11 +1259,12 @@ static const char *app_state_name(XbRdpAppState state)
 
 static bool handle_local_keydown(SDL_Scancode scancode,
                                  XbRdpOverlayMode *overlay_mode,
-                                 XbRdpUsbInputState *usb_input)
+                                 XbRdpUsbInputState *usb_input,
+                                 unsigned int tick)
 {
     switch (scancode) {
         case SDL_SCANCODE_F8:
-            toggle_render_copy_mode();
+            toggle_render_copy_mode(tick);
             return true;
         case SDL_SCANCODE_F9:
             XbRdpUsbInput_AdjustMouseSpeed(usb_input, -25);
@@ -4365,7 +4375,10 @@ int main(void)
                 is_local_key(e.key.keysym.scancode)) {
                 if (e.type == SDL_KEYDOWN && e.key.repeat == 0) {
                     bool render_fast_before = g_direct_remote_fast_copy;
-                    handle_local_keydown(e.key.keysym.scancode, &overlay_mode, &usb_input);
+                    handle_local_keydown(e.key.keysym.scancode,
+                                         &overlay_mode,
+                                         &usb_input,
+                                         tick);
                     if (g_direct_remote_fast_copy != render_fast_before) {
                         snprintf(menu_message,
                                  sizeof(menu_message),
@@ -4479,7 +4492,7 @@ int main(void)
             cycle_overlay_mode(&overlay_mode);
         }
         if (XbRdpUsbInput_TakeRenderToggle(&usb_input)) {
-            toggle_render_copy_mode();
+            toggle_render_copy_mode(tick);
             snprintf(menu_message,
                      sizeof(menu_message),
                      "Render copy mode: %s",
@@ -4925,7 +4938,7 @@ int main(void)
         pointer_changed = pointer_x != last_render_pointer_x ||
                           pointer_y != last_render_pointer_y ||
                           tls_mcs.pointer_update_count != last_render_pointer_update_count;
-        render_overlay_mode = effective_overlay_mode(framebuffer_has_remote, overlay_mode);
+        render_overlay_mode = effective_overlay_mode(framebuffer_has_remote, overlay_mode, tick);
         if (direct_candidate) {
             overlay_changed = render_overlay_mode != last_render_overlay_mode ||
                               (render_overlay_mode != XBRDP_OVERLAY_HIDDEN &&
