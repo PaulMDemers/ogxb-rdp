@@ -170,8 +170,9 @@ Pre-connection menu:
 - `Enter`, `Space`, controller A, controller Start, or click `Connect`: connect
   to the selected profile
 - `F2`, controller X, or click `Edit`: edit the selected profile
-- `F3` or controller Y: create a new profile
+- `F3` or controller Start+X: create a new profile
 - `Delete` or controller Black: delete the selected profile
+- Controller Y: cycle controller pointer speed
 - `F5`: save the current loaded profile list to `E:\xbrdp_profiles.ini`
 - `F6`: reload profiles from disk
 - `Esc` or controller B: return from a disconnected state to the profile menu

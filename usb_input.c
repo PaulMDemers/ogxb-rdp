@@ -702,8 +702,7 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
         slot->owner != 0) {
         slot->owner->overlay_toggle_requested = true;
     }
-    if (session != 0 &&
-        (changed & XBRDP_XID_BUTTON_Y) != 0 &&
+    if ((changed & XBRDP_XID_BUTTON_Y) != 0 &&
         (buttons & XBRDP_XID_BUTTON_Y) != 0) {
         cycle_controller_speed(slot->owner);
     }
@@ -727,11 +726,11 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
         }
         if ((changed & XBRDP_XID_BUTTON_X) != 0 &&
             (buttons & XBRDP_XID_BUTTON_X) != 0) {
-            slot->owner->menu_edit_requested = true;
-        }
-        if ((changed & XBRDP_XID_BUTTON_Y) != 0 &&
-            (buttons & XBRDP_XID_BUTTON_Y) != 0) {
-            slot->owner->menu_new_requested = true;
+            if ((buttons & XBRDP_XID_BUTTON_START) != 0) {
+                slot->owner->menu_new_requested = true;
+            } else {
+                slot->owner->menu_edit_requested = true;
+            }
         }
         if ((changed & XBRDP_XID_BUTTON_BLACK) != 0 &&
             (buttons & XBRDP_XID_BUTTON_BLACK) != 0) {

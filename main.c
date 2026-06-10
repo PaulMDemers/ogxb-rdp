@@ -2354,11 +2354,11 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           88, 212, "Enter/A or click Connect starts the selected profile", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 236, "F2/X edit  F3/Y new  Del/Black delete", 1, 0xFFc7d5ceu);
+                          88, 236, "F2/X edit  F3/Start+X new  Del/Black delete", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           88, 260, "F5 save profiles  F6 reload profiles", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 284, "F9/F10 mouse speed  F11 reset  F12 overlay", 1, 0xFFc7d5ceu);
+                          88, 284, "Y pad speed  F9/F10 mouse speed  F11 reset", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 320, "Files", 1, 0xFFf4f7f2u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
@@ -2488,15 +2488,16 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 352, line, 1, 0xFFf4f7f2u);
 
-        if (app_state == XBRDP_APP_DISCONNECTED &&
-            menu_message != NULL &&
-            menu_message[0] != '\0') {
-            snprintf(line, sizeof(line), "Error     %.72s", menu_message);
+        if (menu_message != NULL && menu_message[0] != '\0') {
+            snprintf(line, sizeof(line), "Status    %.72s", menu_message);
+        } else if (app_state == XBRDP_APP_DISCONNECTED) {
+            snprintf(line, sizeof(line), "Status    disconnected");
         } else {
-            snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d",
+            snprintf(line, sizeof(line), "Input     keyboard %d  mouse %d  pad %d/%d",
                      XbRdpUsbInput_KeyboardCount(usb_input),
                      XbRdpUsbInput_MouseCount(usb_input),
-                     XbRdpUsbInput_ControllerCount(usb_input));
+                     XbRdpUsbInput_ControllerCount(usb_input),
+                     XbRdpUsbInput_ControllerSpeedPercent(usb_input));
         }
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           72, 376, line, 1, 0xFFf4f7f2u);
@@ -2537,14 +2538,9 @@ static void fill_planning_texture(SDL_Texture *texture,
                           444, 405, "Help", 1, 0xFFf4f7f2u);
     }
 
-    if (menu_message != NULL && menu_message[0] != '\0') {
-        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          400, 405, menu_message, 1, 0xFFb7c8bdu);
-    }
-
     if (app_state == XBRDP_APP_PROFILE_MENU) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 32, "F1/White help  F2/X edit  F3/Y new  Enter/A connect", 1, 0xFFb7c8bdu);
+                          48, height - 32, "F1/White help  F2/X edit  F3/Start+X new  Y speed", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Type edit  Tab/S+Tab field  Home/End jump  F5 save", 1, 0xFFb7c8bdu);
@@ -3342,6 +3338,7 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
         return true;
     }
 
+#if XBRDP_DIRECT_REMOTE_FAST_COPY
     if (!full_remote && !overlay_draw_needed && !cursor_draw_needed) {
         direct_copy_remote_rect_list_to_shadow_and_video(dst_fb,
                                                          vm.width,
@@ -3352,6 +3349,7 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
         }
         return true;
     }
+#endif
 
     direct_copy_remote_rect_list_to_shadow(&compose_rects);
     if (overlay_draw_needed) {
@@ -4325,6 +4323,7 @@ int main(void)
         bool help_requested = false;
         bool cancel_edit_requested = false;
         int menu_move_delta = 0;
+        int controller_speed_before;
         XbRdpOverlayMode render_overlay_mode;
         XbRdpDirtyRect upload_rect;
         XbRdpDirtyRectList upload_rects;
@@ -4408,7 +4407,16 @@ int main(void)
             last_planning_tick = 0;
             continue;
         }
+        controller_speed_before = XbRdpUsbInput_ControllerSpeedPercent(&usb_input);
         XbRdpUsbInput_Poll(&usb_input, session, &tls_mcs, &pointer_x, &pointer_y, frame);
+        if (app_state != XBRDP_APP_SESSION &&
+            XbRdpUsbInput_ControllerSpeedPercent(&usb_input) != controller_speed_before) {
+            snprintf(menu_message,
+                     sizeof(menu_message),
+                     "Controller speed %d%%",
+                     XbRdpUsbInput_ControllerSpeedPercent(&usb_input));
+            last_planning_tick = 0;
+        }
         if (app_state == XBRDP_APP_SESSION &&
             session_status_should_disconnect(tls_mcs.status)) {
             disconnect_active_session(&session,
@@ -4562,6 +4570,14 @@ int main(void)
                                                      148,
                                                      24)) {
                             edit_requested = true;
+                        } else if (app_state == XBRDP_APP_PROFILE_MENU &&
+                                   local_pointer_hit(usb_mouse_x,
+                                                     usb_mouse_y,
+                                                     392,
+                                                     400,
+                                                     148,
+                                                     24)) {
+                            help_requested = true;
                         }
                     }
                     if (usb_right_click && app_state == XBRDP_APP_DISCONNECTED) {
