@@ -65,6 +65,7 @@ typedef struct XbRdpUsbInputState {
     unsigned long controller_event_count;
     bool overlay_toggle_requested;
     bool render_toggle_requested;
+    bool video_toggle_requested;
     bool menu_accept_requested;
     bool menu_back_requested;
     int menu_move_delta;
@@ -94,6 +95,8 @@ void XbRdpUsbInput_Poll(XbRdpUsbInputState *state,
                         XbRdpTlsMcsResult *tls_mcs,
                         int *pointer_x,
                         int *pointer_y,
+                        int pointer_width,
+                        int pointer_height,
                         unsigned int frame);
 int XbRdpUsbInput_KeyboardCount(const XbRdpUsbInputState *state);
 int XbRdpUsbInput_MouseCount(const XbRdpUsbInputState *state);
@@ -108,6 +111,7 @@ unsigned long XbRdpUsbInput_ControllerReportCount(const XbRdpUsbInputState *stat
 unsigned long XbRdpUsbInput_ControllerEventCount(const XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeOverlayToggle(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeRenderToggle(XbRdpUsbInputState *state);
+bool XbRdpUsbInput_TakeVideoToggle(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuAccept(XbRdpUsbInputState *state);
 bool XbRdpUsbInput_TakeMenuBack(XbRdpUsbInputState *state);
 int XbRdpUsbInput_TakeMenuMove(XbRdpUsbInputState *state);

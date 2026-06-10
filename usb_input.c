@@ -16,6 +16,7 @@ enum {
     XBRDP_USB_USAGE_F1 = 58,
     XBRDP_USB_USAGE_F5 = 62,
     XBRDP_USB_USAGE_F6 = 63,
+    XBRDP_USB_USAGE_F7 = 64,
     XBRDP_USB_USAGE_F8 = 65,
     XBRDP_USB_USAGE_F2 = 59,
     XBRDP_USB_USAGE_F3 = 60,
@@ -375,10 +376,13 @@ static void send_keyboard_usage(XbRdpSession *session,
     uint16_t flags = down ? XBRDP_KEYBOARD_FLAG_DOWN : XBRDP_KEYBOARD_FLAG_RELEASE;
     bool extended = false;
 
-    if (usage == XBRDP_USB_USAGE_F8 ||
+    if (usage == XBRDP_USB_USAGE_F7 ||
+        usage == XBRDP_USB_USAGE_F8 ||
         (usage >= XBRDP_USB_USAGE_F9 && usage <= XBRDP_USB_USAGE_F12)) {
         if (state != 0 && down) {
-            if (usage == XBRDP_USB_USAGE_F8) {
+            if (usage == XBRDP_USB_USAGE_F7) {
+                state->video_toggle_requested = true;
+            } else if (usage == XBRDP_USB_USAGE_F8) {
                 state->render_toggle_requested = true;
             } else if (usage == XBRDP_USB_USAGE_F9) {
                 XbRdpUsbInput_AdjustMouseSpeed(state, -XBRDP_MOUSE_SPEED_STEP);
@@ -530,7 +534,9 @@ static void process_mouse_report(XbRdpUsbInputSlot *slot,
                                  XbRdpSession *session,
                                  XbRdpTlsMcsResult *tls_mcs,
                                  int *pointer_x,
-                                 int *pointer_y)
+                                 int *pointer_y,
+                                 int pointer_width,
+                                 int pointer_height)
 {
     uint8_t buttons;
     int dx;
@@ -551,8 +557,8 @@ static void process_mouse_report(XbRdpUsbInputSlot *slot,
                            slot->owner != 0 ? &slot->owner->mouse_remainder_y : 0);
 
     if (dx != 0 || dy != 0) {
-        *pointer_x = clamp_int(*pointer_x + dx, 0, XBRDP_DESKTOP_WIDTH - 1);
-        *pointer_y = clamp_int(*pointer_y + dy, 0, XBRDP_DESKTOP_HEIGHT - 1);
+        *pointer_x = clamp_int(*pointer_x + dx, 0, pointer_width - 1);
+        *pointer_y = clamp_int(*pointer_y + dy, 0, pointer_height - 1);
         if (session != 0) {
             send_pointer_event(slot->owner,
                                session,
@@ -683,6 +689,8 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
                                XbRdpTlsMcsResult *tls_mcs,
                                int *pointer_x,
                                int *pointer_y,
+                               int pointer_width,
+                               int pointer_height,
                                unsigned int frame)
 {
     uint8_t report[XBRDP_XID_REPORT_MAX];
@@ -799,8 +807,8 @@ static void process_xid_report(XbRdpXidInputSlot *slot,
                         slot->owner != 0 ? slot->owner->controller_speed_percent
                                          : XBRDP_XID_SPEED_DEFAULT);
     if (dx != 0 || dy != 0) {
-        *pointer_x = clamp_int(*pointer_x + dx, 0, XBRDP_DESKTOP_WIDTH - 1);
-        *pointer_y = clamp_int(*pointer_y + dy, 0, XBRDP_DESKTOP_HEIGHT - 1);
+        *pointer_x = clamp_int(*pointer_x + dx, 0, pointer_width - 1);
+        *pointer_y = clamp_int(*pointer_y + dy, 0, pointer_height - 1);
         if (session != 0) {
             send_pointer_event(slot->owner,
                                session,
@@ -937,6 +945,8 @@ void XbRdpUsbInput_Poll(XbRdpUsbInputState *state,
                         XbRdpTlsMcsResult *tls_mcs,
                         int *pointer_x,
                         int *pointer_y,
+                        int pointer_width,
+                        int pointer_height,
                         unsigned int frame)
 {
     HID_DEV_T *hdev;
@@ -944,6 +954,12 @@ void XbRdpUsbInput_Poll(XbRdpUsbInputState *state,
 
     if (state == 0 || !state->initialized) {
         return;
+    }
+    if (pointer_width <= 0) {
+        pointer_width = 1;
+    }
+    if (pointer_height <= 0) {
+        pointer_height = 1;
     }
 
     usbh_pooling_hubs();
@@ -967,7 +983,13 @@ void XbRdpUsbInput_Poll(XbRdpUsbInputState *state,
         if (slot->kind == XBRDP_USB_HID_KEYBOARD) {
             process_keyboard_report(slot, session, tls_mcs);
         } else if (slot->kind == XBRDP_USB_HID_MOUSE) {
-            process_mouse_report(slot, session, tls_mcs, pointer_x, pointer_y);
+            process_mouse_report(slot,
+                                 session,
+                                 tls_mcs,
+                                 pointer_x,
+                                 pointer_y,
+                                 pointer_width,
+                                 pointer_height);
         }
     }
 
@@ -978,7 +1000,14 @@ void XbRdpUsbInput_Poll(XbRdpUsbInputState *state,
         }
 
         slot->report_ready = false;
-        process_xid_report(slot, session, tls_mcs, pointer_x, pointer_y, frame);
+        process_xid_report(slot,
+                           session,
+                           tls_mcs,
+                           pointer_x,
+                           pointer_y,
+                           pointer_width,
+                           pointer_height,
+                           frame);
     }
 }
 
@@ -1071,6 +1100,19 @@ bool XbRdpUsbInput_TakeRenderToggle(XbRdpUsbInputState *state)
 
     requested = state->render_toggle_requested;
     state->render_toggle_requested = false;
+    return requested;
+}
+
+bool XbRdpUsbInput_TakeVideoToggle(XbRdpUsbInputState *state)
+{
+    bool requested;
+
+    if (state == 0) {
+        return false;
+    }
+
+    requested = state->video_toggle_requested;
+    state->video_toggle_requested = false;
     return requested;
 }
 

@@ -22,8 +22,8 @@
 extern struct netif *g_pnetif;
 
 enum {
-    XBRDP_FB_WIDTH = XBRDP_DESKTOP_WIDTH,
-    XBRDP_FB_HEIGHT = XBRDP_DESKTOP_HEIGHT,
+    XBRDP_FB_MAX_WIDTH = 1920,
+    XBRDP_FB_MAX_HEIGHT = 1080,
     XBRDP_DIRTY_RECT_LIST_MAX = 128,
     XBRDP_PROFILE_MAX = 8,
     XBRDP_CONNECT_PANEL_X = 24,
@@ -175,6 +175,14 @@ typedef struct XbRdpVideoDiag {
     int best_height;
 } XbRdpVideoDiag;
 
+typedef struct XbRdpVideoProfile {
+    const char *name;
+    int display_width;
+    int display_height;
+    int desktop_width;
+    int desktop_height;
+} XbRdpVideoProfile;
+
 typedef struct XbRdpOverlayCache {
     SDL_Texture *texture;
     int width;
@@ -213,10 +221,12 @@ typedef struct XbRdpOverlayTarget {
     bool direct;
 } XbRdpOverlayTarget;
 
-static uint32_t rdp_framebuffer[XBRDP_FB_WIDTH * XBRDP_FB_HEIGHT];
-static uint32_t direct_framebuffer[XBRDP_FB_WIDTH * XBRDP_FB_HEIGHT];
+static uint32_t rdp_framebuffer[XBRDP_FB_MAX_WIDTH * XBRDP_FB_MAX_HEIGHT];
+static uint32_t direct_framebuffer[XBRDP_FB_MAX_WIDTH * XBRDP_FB_MAX_HEIGHT];
 static XbRdpPointerImage active_pointer;
 static XbRdpPointerImage pointer_cache[XBRDP_POINTER_CACHE_SIZE];
+static int g_fb_width = XBRDP_DESKTOP_WIDTH;
+static int g_fb_height = XBRDP_DESKTOP_HEIGHT;
 static int g_display_width = XBRDP_DISPLAY_WIDTH;
 static int g_display_height = XBRDP_DISPLAY_HEIGHT;
 static int g_display_requested_width = XBRDP_DISPLAY_WIDTH;
@@ -226,6 +236,15 @@ static bool g_direct_remote_fast_copy = XBRDP_DIRECT_REMOTE_FAST_COPY != 0;
 static unsigned long g_render_copy_toggle_count = 0;
 static unsigned int g_render_copy_notice_until = 0;
 static XbRdpVideoDiag g_video_diag;
+
+static const XbRdpVideoProfile g_video_profiles[] = {
+    { "480p", 640, 480, 640, 480 },
+    { "480w", 720, 480, 720, 480 },
+    { "540p", 1280, 720, 960, 540 },
+    { "720p", 1280, 720, 1280, 720 },
+    { "1080i", 1920, 1080, 1920, 1080 }
+};
+static int g_video_profile_index = 0;
 
 static const unsigned char overlay_font[] = {
 #include "../.nxdk/lib/hal/font_unscii_16.h"
@@ -296,10 +315,10 @@ static void dirty_rect_add_bounds(XbRdpDirtyRect *rect,
         return;
     }
 
-    left = clamp_int(left, 0, XBRDP_FB_WIDTH - 1);
-    top = clamp_int(top, 0, XBRDP_FB_HEIGHT - 1);
-    right = clamp_int(right, 0, XBRDP_FB_WIDTH - 1);
-    bottom = clamp_int(bottom, 0, XBRDP_FB_HEIGHT - 1);
+    left = clamp_int(left, 0, g_fb_width - 1);
+    top = clamp_int(top, 0, g_fb_height - 1);
+    right = clamp_int(right, 0, g_fb_width - 1);
+    bottom = clamp_int(bottom, 0, g_fb_height - 1);
     if (right < left || bottom < top) {
         return;
     }
@@ -404,8 +423,8 @@ static void dirty_rect_list_add_rect(XbRdpDirtyRectList *list, const XbRdpDirtyR
     }
 
     if (clipped.left == 0 && clipped.top == 0 &&
-        clipped.right == XBRDP_FB_WIDTH - 1 &&
-        clipped.bottom == XBRDP_FB_HEIGHT - 1) {
+        clipped.right == g_fb_width - 1 &&
+        clipped.bottom == g_fb_height - 1) {
         list->count = 1;
         list->rects[0] = clipped;
         list->bounds = clipped;
@@ -538,13 +557,65 @@ static void update_video_diag(void)
     }
 }
 
+static int video_profile_count(void)
+{
+    return (int)(sizeof(g_video_profiles) / sizeof(g_video_profiles[0]));
+}
+
+static int default_video_profile_index(void)
+{
+#if XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_720P
+    return 3;
+#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_1080I
+    return 4;
+#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_480W
+    return 1;
+#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_540P
+    return 2;
+#else
+    return 0;
+#endif
+}
+
+static const XbRdpVideoProfile *current_video_profile(void)
+{
+    int count = video_profile_count();
+
+    if (g_video_profile_index < 0 || g_video_profile_index >= count) {
+        g_video_profile_index = 0;
+    }
+    return &g_video_profiles[g_video_profile_index];
+}
+
+static const char *video_profile_name(void)
+{
+    return current_video_profile()->name;
+}
+
+static void cycle_video_profile(void)
+{
+    int count = video_profile_count();
+
+    if (count <= 0) {
+        return;
+    }
+    ++g_video_profile_index;
+    if (g_video_profile_index >= count) {
+        g_video_profile_index = 0;
+    }
+}
+
 static void select_video_mode(void)
 {
+    const XbRdpVideoProfile *profile = current_video_profile();
+
     update_video_diag();
-    g_display_requested_width = XBRDP_DISPLAY_WIDTH;
-    g_display_requested_height = XBRDP_DISPLAY_HEIGHT;
-    g_display_width = XBRDP_DISPLAY_WIDTH;
-    g_display_height = XBRDP_DISPLAY_HEIGHT;
+    g_fb_width = profile->desktop_width;
+    g_fb_height = profile->desktop_height;
+    g_display_requested_width = profile->display_width;
+    g_display_requested_height = profile->display_height;
+    g_display_width = profile->display_width;
+    g_display_height = profile->display_height;
     g_display_fallback_used = false;
 
     if (!XVideoSetMode(g_display_width, g_display_height, 32, REFRESH_DEFAULT)) {
@@ -552,8 +623,8 @@ static void select_video_mode(void)
         g_display_height = 480;
         g_display_fallback_used = true;
         if (!XVideoSetMode(g_display_width, g_display_height, 32, REFRESH_DEFAULT)) {
-            g_display_width = XBRDP_DISPLAY_WIDTH;
-            g_display_height = XBRDP_DISPLAY_HEIGHT;
+            g_display_width = profile->display_width;
+            g_display_height = profile->display_height;
             g_display_fallback_used = false;
         }
     }
@@ -573,28 +644,13 @@ static uint16_t mouse_button_flag(uint8_t button)
     }
 }
 
-static const char *video_profile_name(void)
-{
-#if XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_720P
-    return "720p";
-#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_1080I
-    return "1080i";
-#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_480W
-    return "480w";
-#elif XBRDP_VIDEO_PROFILE == XBRDP_VIDEO_PROFILE_540P
-    return "540p";
-#else
-    return "480p";
-#endif
-}
-
 static const char *menu_present_path_name(void)
 {
     if (g_display_fallback_used) {
         return "sdl-fallback";
     }
-    if (g_display_width == XBRDP_FB_WIDTH &&
-        g_display_height == XBRDP_FB_HEIGHT) {
+    if (g_display_width == g_fb_width &&
+        g_display_height == g_fb_height) {
         return "direct";
     }
     return "sdl-scale";
@@ -1285,7 +1341,8 @@ static bool handle_local_keydown(SDL_Scancode scancode,
 
 static bool is_local_key(SDL_Scancode scancode)
 {
-    return scancode == SDL_SCANCODE_F8 ||
+    return scancode == SDL_SCANCODE_F7 ||
+           scancode == SDL_SCANCODE_F8 ||
            scancode == SDL_SCANCODE_F9 ||
            scancode == SDL_SCANCODE_F10 ||
            scancode == SDL_SCANCODE_F11 ||
@@ -1534,19 +1591,19 @@ static XbRdpTlsStatus handle_input_event(const SDL_Event *e,
     switch (e->type) {
         case SDL_MOUSEMOTION:
             if (e->motion.xrel != 0 || e->motion.yrel != 0) {
-                *pointer_x = clamp_int(*pointer_x + e->motion.xrel, 0, XBRDP_FB_WIDTH - 1);
-                *pointer_y = clamp_int(*pointer_y + e->motion.yrel, 0, XBRDP_FB_HEIGHT - 1);
+                *pointer_x = clamp_int(*pointer_x + e->motion.xrel, 0, g_fb_width - 1);
+                *pointer_y = clamp_int(*pointer_y + e->motion.yrel, 0, g_fb_height - 1);
             } else {
                 *pointer_x = clamp_int(scale_coord(e->motion.x,
                                                     g_display_width,
-                                                    XBRDP_FB_WIDTH),
+                                                    g_fb_width),
                                        0,
-                                       XBRDP_FB_WIDTH - 1);
+                                       g_fb_width - 1);
                 *pointer_y = clamp_int(scale_coord(e->motion.y,
                                                     g_display_height,
-                                                    XBRDP_FB_HEIGHT),
+                                                    g_fb_height),
                                        0,
-                                       XBRDP_FB_HEIGHT - 1);
+                                       g_fb_height - 1);
             }
             return XbRdp_SessionSendPointerEvent(session,
                                                  XBRDP_POINTER_FLAG_MOVE,
@@ -1563,14 +1620,14 @@ static XbRdpTlsStatus handle_input_event(const SDL_Event *e,
             }
             *pointer_x = clamp_int(scale_coord(e->button.x,
                                                 g_display_width,
-                                                XBRDP_FB_WIDTH),
+                                                g_fb_width),
                                    0,
-                                   XBRDP_FB_WIDTH - 1);
+                                   g_fb_width - 1);
             *pointer_y = clamp_int(scale_coord(e->button.y,
                                                 g_display_height,
-                                                XBRDP_FB_HEIGHT),
+                                                g_fb_height),
                                    0,
-                                   XBRDP_FB_HEIGHT - 1);
+                                   g_fb_height - 1);
             if (e->type == SDL_MOUSEBUTTONDOWN) {
                 flags |= XBRDP_POINTER_FLAG_DOWN;
             }
@@ -1627,8 +1684,8 @@ static bool local_button_hit(int display_x,
                              int width,
                              int height)
 {
-    int fb_x = scale_coord(display_x, g_display_width, XBRDP_FB_WIDTH);
-    int fb_y = scale_coord(display_y, g_display_height, XBRDP_FB_HEIGHT);
+    int fb_x = scale_coord(display_x, g_display_width, g_fb_width);
+    int fb_y = scale_coord(display_y, g_display_height, g_fb_height);
     return fb_x >= x && fb_x < x + width &&
            fb_y >= y && fb_y < y + height;
 }
@@ -1689,6 +1746,7 @@ static bool handle_menu_event(const SDL_Event *e,
                               int *menu_move_delta,
                               bool *save_requested,
                               bool *reload_requested,
+                              bool *video_requested,
                               bool *edit_requested,
                               bool *new_requested,
                               bool *delete_requested,
@@ -1700,6 +1758,7 @@ static bool handle_menu_event(const SDL_Event *e,
         menu_move_delta == NULL ||
         save_requested == NULL ||
         reload_requested == NULL ||
+        video_requested == NULL ||
         edit_requested == NULL ||
         new_requested == NULL ||
         delete_requested == NULL ||
@@ -1734,6 +1793,10 @@ static bool handle_menu_event(const SDL_Event *e,
             }
             if (scancode == SDL_SCANCODE_F6) {
                 *reload_requested = true;
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_F7) {
+                *video_requested = true;
                 return true;
             }
             if (scancode == SDL_SCANCODE_F2) {
@@ -2308,10 +2371,10 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Handshake in progress", 1, 0xFFb7c8bdu);
 
-        if (width == XBRDP_FB_WIDTH && height == XBRDP_FB_HEIGHT) {
+        if (width == g_fb_width && height == g_fb_height) {
             for (int y = 0; y < height; ++y) {
                 const uint32_t *src = (const uint32_t *)((const char *)pixels + y * pitch);
-                uint32_t *dst = rdp_framebuffer + y * XBRDP_FB_WIDTH;
+                uint32_t *dst = rdp_framebuffer + y * g_fb_width;
                 for (int x = 0; x < width; ++x) {
                     dst[x] = src[x] & 0x00ffffffu;
                 }
@@ -2340,8 +2403,7 @@ static void fill_planning_texture(SDL_Texture *texture,
                       1, 0xFFb7c8bdu);
     snprintf(line,
              sizeof(line),
-             "build %s %s",
-             XBRDP_BUILD_PROFILE,
+             "build %s default",
              XBRDP_BUILD_REV);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       width - 190, 56, line, 1, 0xFF82928bu);
@@ -2354,15 +2416,15 @@ static void fill_planning_texture(SDL_Texture *texture,
              g_display_height,
              g_display_requested_width,
              g_display_requested_height,
-             XBRDP_FB_WIDTH,
-             XBRDP_FB_HEIGHT,
+             g_fb_width,
+             g_fb_height,
              menu_present_path_name(),
              g_video_diag.allow_480p ? 1 : 0,
              g_video_diag.allow_720p ? 1 : 0,
              g_video_diag.allow_1080i ? 1 : 0);
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 136, video_line, 1, 0xFF9fb0a7u);
-    snprintf(line, sizeof(line), "Render %s copy  F8 toggles", render_copy_mode_name());
+    snprintf(line, sizeof(line), "F7 video  F8 %s copy", render_copy_mode_name());
     texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                       48, 148, line, 1, 0xFF9fb0a7u);
 
@@ -2389,13 +2451,15 @@ static void fill_planning_texture(SDL_Texture *texture,
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           88, 260, "F5 save profiles  F6 reload profiles", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 284, "F8 render mode  Y pad speed  F9/F10 mouse speed", 1, 0xFFc7d5ceu);
+                          88, 284, "F7 video mode  F8 render mode  F9/F10 mouse speed", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          72, 320, "Files", 1, 0xFFf4f7f2u);
+                          88, 308, "Y cycles controller pointer speed", 1, 0xFFc7d5ceu);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 348, "Profiles save to E:\\xbrdp_profiles.ini", 1, 0xFFc7d5ceu);
+                          72, 332, "Files", 1, 0xFFf4f7f2u);
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          88, 372, "Fallback profile file can live beside the XBE on D:", 1, 0xFFc7d5ceu);
+                          88, 360, "Profiles save to E:\\xbrdp_profiles.ini", 1, 0xFFc7d5ceu);
+        texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
+                          88, 384, "Fallback profile file can live beside the XBE on D:", 1, 0xFFc7d5ceu);
     } else if (app_state == XBRDP_APP_PROFILE_MENU) {
         int first_profile = selected_profile - 1;
         if (first_profile < 0) {
@@ -2571,7 +2635,7 @@ static void fill_planning_texture(SDL_Texture *texture,
 
     if (app_state == XBRDP_APP_PROFILE_MENU) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
-                          48, height - 32, "F8 render  F1/White help  F2/X edit  F3/Start+X new", 1, 0xFFb7c8bdu);
+                          48, height - 32, "F7 video  F8 render  F1 help  F2 edit  F3 new", 1, 0xFFb7c8bdu);
     } else if (app_state == XBRDP_APP_PROFILE_EDIT) {
         texture_draw_text((uint32_t *)pixels, pitch_pixels, width, height,
                           48, height - 32, "Type edit  Tab/S+Tab field  Home/End jump  F5 save", 1, 0xFFb7c8bdu);
@@ -2589,10 +2653,10 @@ static void fill_planning_texture(SDL_Texture *texture,
                           48, height - 32, "Waiting for desktop updates", 1, 0xFFb7c8bdu);
     }
 
-    if (width == XBRDP_FB_WIDTH && height == XBRDP_FB_HEIGHT) {
+    if (width == g_fb_width && height == g_fb_height) {
         for (int y = 0; y < height; ++y) {
             const uint32_t *src = (const uint32_t *)((const char *)pixels + y * pitch);
-            uint32_t *dst = rdp_framebuffer + y * XBRDP_FB_WIDTH;
+            uint32_t *dst = rdp_framebuffer + y * g_fb_width;
             for (int x = 0; x < width; ++x) {
                 dst[x] = src[x] & 0x00ffffffu;
             }
@@ -2624,8 +2688,8 @@ static void render_local_shell_now(SDL_Renderer *renderer,
     }
 
     fill_planning_texture(texture,
-                          XBRDP_FB_WIDTH,
-                          XBRDP_FB_HEIGHT,
+                          g_fb_width,
+                          g_fb_height,
                           frame,
                           status,
                           app_state,
@@ -2660,13 +2724,13 @@ static bool upload_framebuffer_texture(SDL_Texture *texture,
             rect->bottom - rect->top + 1
         };
         const uint32_t *pixels = rdp_framebuffer +
-                                 rect->top * XBRDP_FB_WIDTH +
+                                 rect->top * g_fb_width +
                                  rect->left;
         unsigned int upload_start = SDL_GetTicks();
         SDL_UpdateTexture(texture,
                           &src_rect,
                           pixels,
-                          XBRDP_FB_WIDTH * (int)sizeof(uint32_t));
+                          g_fb_width * (int)sizeof(uint32_t));
         perf_stats_note_texture_upload(perf,
                                        false,
                                        src_rect.w,
@@ -2679,11 +2743,11 @@ static bool upload_framebuffer_texture(SDL_Texture *texture,
     SDL_UpdateTexture(texture,
                       NULL,
                       rdp_framebuffer,
-                      XBRDP_FB_WIDTH * (int)sizeof(uint32_t));
+                      g_fb_width * (int)sizeof(uint32_t));
     perf_stats_note_texture_upload(perf,
                                    true,
-                                   XBRDP_FB_WIDTH,
-                                   XBRDP_FB_HEIGHT,
+                                   g_fb_width,
+                                   g_fb_height,
                                    SDL_GetTicks() - upload_start);
     return true;
 }
@@ -2740,11 +2804,11 @@ static void overlay_fill_rect(XbRdpOverlayTarget *target,
         height += y;
         y = 0;
     }
-    if (x + width > XBRDP_FB_WIDTH) {
-        width = XBRDP_FB_WIDTH - x;
+    if (x + width > g_fb_width) {
+        width = g_fb_width - x;
     }
-    if (y + height > XBRDP_FB_HEIGHT) {
-        height = XBRDP_FB_HEIGHT - y;
+    if (y + height > g_fb_height) {
+        height = g_fb_height - y;
     }
     if (width <= 0 || height <= 0) {
         return;
@@ -2783,12 +2847,12 @@ static void overlay_draw_char(XbRdpOverlayTarget *target,
         for (int row = 0; row < FONT_HEIGHT; ++row) {
             int dst_y = y + row;
             unsigned char bits = glyph[row];
-            if (dst_y < 0 || dst_y >= XBRDP_FB_HEIGHT) {
+            if (dst_y < 0 || dst_y >= g_fb_height) {
                 continue;
             }
             for (int col = 0; col < FONT_WIDTH; ++col) {
                 int dst_x = x + col;
-                if (dst_x < 0 || dst_x >= XBRDP_FB_WIDTH) {
+                if (dst_x < 0 || dst_x >= g_fb_width) {
                     continue;
                 }
                 if ((bits & (0x80u >> col)) != 0) {
@@ -2873,8 +2937,8 @@ static void draw_local_cursor(SDL_Renderer *renderer, int pointer_x, int pointer
         7, 9, 9, 11
     };
     int scale = 2;
-    int draw_x = scale_coord(pointer_x, XBRDP_FB_WIDTH, g_display_width);
-    int draw_y = scale_coord(pointer_y, XBRDP_FB_HEIGHT, g_display_height);
+    int draw_x = scale_coord(pointer_x, g_fb_width, g_display_width);
+    int draw_y = scale_coord(pointer_y, g_fb_height, g_display_height);
 
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
@@ -2919,8 +2983,8 @@ static bool draw_server_cursor(SDL_Renderer *renderer,
         return false;
     }
 
-    draw_x = scale_coord(pointer_x, XBRDP_FB_WIDTH, g_display_width) - cursor->hot_x;
-    draw_y = scale_coord(pointer_y, XBRDP_FB_HEIGHT, g_display_height) - cursor->hot_y;
+    draw_x = scale_coord(pointer_x, g_fb_width, g_display_width) - cursor->hot_x;
+    draw_y = scale_coord(pointer_y, g_fb_height, g_display_height) - cursor->hot_y;
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     for (int y = 0; y < (int)cursor->height; ++y) {
         for (int x = 0; x < (int)cursor->width; ++x) {
@@ -2944,10 +3008,10 @@ static bool direct_present_supported(void)
 {
     VIDEO_MODE vm = XVideoGetMode();
     return vm.bpp == 32 &&
-           vm.width >= XBRDP_FB_WIDTH &&
-           vm.height >= XBRDP_FB_HEIGHT &&
-           g_display_width == XBRDP_FB_WIDTH &&
-           g_display_height == XBRDP_FB_HEIGHT;
+           vm.width >= g_fb_width &&
+           vm.height >= g_fb_height &&
+           g_display_width == g_fb_width &&
+           g_display_height == g_fb_height;
 }
 
 static void direct_copy_remote_rect_to_shadow(const XbRdpDirtyRect *rect)
@@ -2961,12 +3025,12 @@ static void direct_copy_remote_rect_to_shadow(const XbRdpDirtyRect *rect)
     }
 
     width = rect->right - rect->left + 1;
-    src = rdp_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
-    dst = direct_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
+    src = rdp_framebuffer + rect->top * g_fb_width + rect->left;
+    dst = direct_framebuffer + rect->top * g_fb_width + rect->left;
     for (int y = rect->top; y <= rect->bottom; ++y) {
         memcpy(dst, src, (size_t)width * sizeof(uint32_t));
-        src += XBRDP_FB_WIDTH;
-        dst += XBRDP_FB_WIDTH;
+        src += g_fb_width;
+        dst += g_fb_width;
     }
 }
 
@@ -2983,11 +3047,11 @@ static void direct_copy_shadow_rect_to_video(uint32_t *dst_fb,
     }
 
     width = rect->right - rect->left + 1;
-    src = direct_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
+    src = direct_framebuffer + rect->top * g_fb_width + rect->left;
     dst = dst_fb + rect->top * pitch_pixels + rect->left;
     for (int y = rect->top; y <= rect->bottom; ++y) {
         memcpy(dst, src, (size_t)width * sizeof(uint32_t));
-        src += XBRDP_FB_WIDTH;
+        src += g_fb_width;
         dst += pitch_pixels;
     }
 }
@@ -3006,14 +3070,14 @@ static void direct_copy_remote_rect_to_shadow_and_video(uint32_t *dst_fb,
     }
 
     width = rect->right - rect->left + 1;
-    src = rdp_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
-    shadow_dst = direct_framebuffer + rect->top * XBRDP_FB_WIDTH + rect->left;
+    src = rdp_framebuffer + rect->top * g_fb_width + rect->left;
+    shadow_dst = direct_framebuffer + rect->top * g_fb_width + rect->left;
     video_dst = dst_fb + rect->top * pitch_pixels + rect->left;
     for (int y = rect->top; y <= rect->bottom; ++y) {
         memcpy(shadow_dst, src, (size_t)width * sizeof(uint32_t));
         memcpy(video_dst, src, (size_t)width * sizeof(uint32_t));
-        src += XBRDP_FB_WIDTH;
-        shadow_dst += XBRDP_FB_WIDTH;
+        src += g_fb_width;
+        shadow_dst += g_fb_width;
         video_dst += pitch_pixels;
     }
 }
@@ -3063,7 +3127,7 @@ static void direct_put_pixel(uint32_t *dst_fb,
                              int y,
                              uint32_t color)
 {
-    if (x < 0 || y < 0 || x >= XBRDP_FB_WIDTH || y >= XBRDP_FB_HEIGHT) {
+    if (x < 0 || y < 0 || x >= g_fb_width || y >= g_fb_height) {
         return;
     }
     dst_fb[y * pitch_pixels + x] = color;
@@ -3126,10 +3190,10 @@ static void direct_draw_local_cursor(uint32_t *dst_fb,
 
     if (state != NULL) {
         state->valid = true;
-        state->left = clamp_int(x, 0, XBRDP_FB_WIDTH - 1);
-        state->top = clamp_int(y, 0, XBRDP_FB_HEIGHT - 1);
-        state->right = clamp_int(x + 14, 0, XBRDP_FB_WIDTH - 1);
-        state->bottom = clamp_int(y + 23, 0, XBRDP_FB_HEIGHT - 1);
+        state->left = clamp_int(x, 0, g_fb_width - 1);
+        state->top = clamp_int(y, 0, g_fb_height - 1);
+        state->right = clamp_int(x + 14, 0, g_fb_width - 1);
+        state->bottom = clamp_int(y + 23, 0, g_fb_height - 1);
     }
 }
 
@@ -3154,13 +3218,13 @@ static bool direct_draw_server_cursor(uint32_t *dst_fb,
     draw_y = pointer_y - cursor->hot_y;
     for (int y = 0; y < (int)cursor->height; ++y) {
         int dst_y = draw_y + y;
-        if (dst_y < 0 || dst_y >= XBRDP_FB_HEIGHT) {
+        if (dst_y < 0 || dst_y >= g_fb_height) {
             continue;
         }
         for (int x = 0; x < (int)cursor->width; ++x) {
             int dst_x = draw_x + x;
             uint32_t pixel = cursor->pixels[y * XBRDP_POINTER_MAX_WIDTH + x];
-            if (dst_x < 0 || dst_x >= XBRDP_FB_WIDTH || (pixel >> 24) == 0) {
+            if (dst_x < 0 || dst_x >= g_fb_width || (pixel >> 24) == 0) {
                 continue;
             }
             dst_fb[dst_y * pitch_pixels + dst_x] = pixel & 0x00ffffffu;
@@ -3169,10 +3233,10 @@ static bool direct_draw_server_cursor(uint32_t *dst_fb,
 
     if (state != NULL) {
         state->valid = true;
-        state->left = clamp_int(draw_x, 0, XBRDP_FB_WIDTH - 1);
-        state->top = clamp_int(draw_y, 0, XBRDP_FB_HEIGHT - 1);
-        state->right = clamp_int(draw_x + cursor->width - 1, 0, XBRDP_FB_WIDTH - 1);
-        state->bottom = clamp_int(draw_y + cursor->height - 1, 0, XBRDP_FB_HEIGHT - 1);
+        state->left = clamp_int(draw_x, 0, g_fb_width - 1);
+        state->top = clamp_int(draw_y, 0, g_fb_height - 1);
+        state->right = clamp_int(draw_x + cursor->width - 1, 0, g_fb_width - 1);
+        state->bottom = clamp_int(draw_y + cursor->height - 1, 0, g_fb_height - 1);
     }
     return true;
 }
@@ -3323,8 +3387,8 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
     direct_get_cursor_bounds(cursor, pointer_x, pointer_y, &new_cursor_rect);
 
     if (full_remote) {
-        dirty_rect_list_add_bounds(&compose_rects, 0, 0, XBRDP_FB_WIDTH - 1, XBRDP_FB_HEIGHT - 1);
-        dirty_rect_list_add_bounds(&video_rects, 0, 0, XBRDP_FB_WIDTH - 1, XBRDP_FB_HEIGHT - 1);
+        dirty_rect_list_add_bounds(&compose_rects, 0, 0, g_fb_width - 1, g_fb_height - 1);
+        dirty_rect_list_add_bounds(&video_rects, 0, 0, g_fb_width - 1, g_fb_height - 1);
     } else if (remote_rects != NULL && remote_rects->count > 0) {
         for (int i = 0; i < remote_rects->count; ++i) {
             dirty_rect_list_add_rect(&compose_rects, &remote_rects->rects[i]);
@@ -3390,7 +3454,7 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
     if (overlay_draw_needed) {
         if (overlay_elapsed != NULL) {
             *overlay_elapsed = direct_draw_overlay(direct_framebuffer,
-                                                   XBRDP_FB_WIDTH,
+                                                   g_fb_width,
                                                    overlay_mode,
                                                    probe,
                                                    tls_mcs,
@@ -3400,7 +3464,7 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
                                                    perf);
         } else {
             direct_draw_overlay(direct_framebuffer,
-                                XBRDP_FB_WIDTH,
+                                g_fb_width,
                                 overlay_mode,
                                 probe,
                                 tls_mcs,
@@ -3415,13 +3479,13 @@ static bool direct_present_frame(const XbRdpDirtyRectList *remote_rects,
         cursor_state->valid = false;
     }
     if (!direct_draw_server_cursor(direct_framebuffer,
-                                   XBRDP_FB_WIDTH,
+                                   g_fb_width,
                                    cursor,
                                    pointer_x,
                                    pointer_y,
                                    cursor_state)) {
         direct_draw_local_cursor(direct_framebuffer,
-                                 XBRDP_FB_WIDTH,
+                                 g_fb_width,
                                  pointer_x,
                                  pointer_y,
                                  cursor_state);
@@ -3470,13 +3534,13 @@ static bool direct_present_local_ui(bool full_present,
         dirty_rect_list_add_bounds(&compose_rects,
                                    0,
                                    0,
-                                   XBRDP_FB_WIDTH - 1,
-                                   XBRDP_FB_HEIGHT - 1);
+                                   g_fb_width - 1,
+                                   g_fb_height - 1);
         dirty_rect_list_add_bounds(&video_rects,
                                    0,
                                    0,
-                                   XBRDP_FB_WIDTH - 1,
-                                   XBRDP_FB_HEIGHT - 1);
+                                   g_fb_width - 1,
+                                   g_fb_height - 1);
     }
 
     direct_get_cursor_bounds(NULL, pointer_x, pointer_y, &new_cursor_rect);
@@ -3503,7 +3567,7 @@ static bool direct_present_local_ui(bool full_present,
         cursor_state->valid = false;
     }
     direct_draw_local_cursor(direct_framebuffer,
-                             XBRDP_FB_WIDTH,
+                             g_fb_width,
                              pointer_x,
                              pointer_y,
                              cursor_state);
@@ -3547,8 +3611,8 @@ static void draw_status_overlay(XbRdpOverlayTarget *target,
              g_display_requested_width,
              g_display_requested_height,
              g_display_fallback_used ? " FB" : "",
-             XBRDP_DESKTOP_WIDTH,
-             XBRDP_DESKTOP_HEIGHT);
+             g_fb_width,
+             g_fb_height);
     overlay_draw_text(target, 24, 44, line, 1, text_color);
 
     snprintf(line, sizeof(line), "ENC %08lx AV%d P%d H%d I%d M%d B%dx%d",
@@ -3815,8 +3879,8 @@ static void draw_perf_overlay(XbRdpOverlayTarget *target,
     snprintf(line, sizeof(line), "MODE REQ %dx%d RDP %dx%d%s COPY %s T%lu F%lu",
              g_display_requested_width,
              g_display_requested_height,
-             XBRDP_DESKTOP_WIDTH,
-             XBRDP_DESKTOP_HEIGHT,
+             g_fb_width,
+             g_fb_height,
              g_display_fallback_used ? " FALLBACK" : "",
              render_copy_mode_name(),
              g_render_copy_toggle_count,
@@ -3890,6 +3954,62 @@ static void overlay_cache_init(XbRdpOverlayCache *cache, SDL_Renderer *renderer)
     SDL_RenderClear(renderer);
     SDL_SetRenderTarget(renderer, NULL);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+}
+
+static bool recreate_video_resources(SDL_Window **window,
+                                     SDL_Renderer **renderer,
+                                     SDL_Texture **texture,
+                                     XbRdpOverlayCache *overlay_cache)
+{
+    if (texture != NULL && *texture != NULL) {
+        SDL_DestroyTexture(*texture);
+        *texture = NULL;
+    }
+    overlay_cache_destroy(overlay_cache);
+    if (renderer != NULL && *renderer != NULL) {
+        SDL_DestroyRenderer(*renderer);
+        *renderer = NULL;
+    }
+    if (window != NULL && *window != NULL) {
+        SDL_DestroyWindow(*window);
+        *window = NULL;
+    }
+
+    select_video_mode();
+
+    if (window == NULL || renderer == NULL || texture == NULL) {
+        return false;
+    }
+
+    *window = SDL_CreateWindow("xbrdp client",
+                               SDL_WINDOWPOS_UNDEFINED,
+                               SDL_WINDOWPOS_UNDEFINED,
+                               g_display_width,
+                               g_display_height,
+                               SDL_WINDOW_SHOWN);
+    if (*window == NULL) {
+        debugPrint("SDL window failed: %s\n", SDL_GetError());
+        return false;
+    }
+
+    *renderer = SDL_CreateRenderer(*window, -1, 0);
+    if (*renderer == NULL) {
+        debugPrint("SDL renderer failed: %s\n", SDL_GetError());
+        return false;
+    }
+
+    *texture = SDL_CreateTexture(*renderer,
+                                 SDL_PIXELFORMAT_ARGB8888,
+                                 SDL_TEXTUREACCESS_STREAMING,
+                                 g_fb_width,
+                                 g_fb_height);
+    if (*texture == NULL) {
+        debugPrint("SDL texture failed: %s\n", SDL_GetError());
+        return false;
+    }
+
+    overlay_cache_init(overlay_cache, *renderer);
+    return true;
 }
 
 static void draw_overlay(SDL_Renderer *renderer,
@@ -4064,8 +4184,8 @@ static void log_probe_result(const XbRdpProbeResult *result)
                    XbRdpProtocol_Name(result->selected_protocol));
         mcs_len = XbRdp_BuildMcsConnectInitial(mcs_initial,
                                                sizeof(mcs_initial),
-                                               XBRDP_DESKTOP_WIDTH,
-                                               XBRDP_DESKTOP_HEIGHT,
+                                               g_fb_width,
+                                               g_fb_height,
                                                XBRDP_DESKTOP_DEPTH,
                                                result->selected_protocol,
                                                "XBOXRDP");
@@ -4226,6 +4346,9 @@ static bool connect_profile(const XbRdpConnectionProfile *profile,
                       profile->domain,
                       profile->username,
                       profile->password,
+                      g_fb_width,
+                      g_fb_height,
+                      XBRDP_DESKTOP_DEPTH,
                       XBRDP_CONNECT_TIMEOUT_MS,
                       XBRDP_IO_TIMEOUT_MS,
                       session,
@@ -4241,8 +4364,8 @@ static bool connect_profile(const XbRdpConnectionProfile *profile,
 
     XbRdp_SessionSetFramebuffer(*session,
                                 rdp_framebuffer,
-                                XBRDP_FB_WIDTH,
-                                XBRDP_FB_HEIGHT);
+                                g_fb_width,
+                                g_fb_height);
     XbRdp_SessionRequestRefresh(*session, tls_mcs);
     return true;
 }
@@ -4264,8 +4387,8 @@ int main(void)
     unsigned int last_refresh_tick = 0;
     unsigned int last_planning_tick = 0;
     XbRdpProbeStatus last_planning_status = XBRDP_PROBE_OK;
-    int pointer_x = XBRDP_FB_WIDTH / 2;
-    int pointer_y = XBRDP_FB_HEIGHT / 2;
+    int pointer_x;
+    int pointer_y;
     XbRdpOverlayMode overlay_mode = XBRDP_OVERLAY_MINIMAL;
     XbRdpUsbInputState usb_input;
     XbRdpPerfStats perf_stats;
@@ -4279,7 +4402,11 @@ int main(void)
                        menu_message,
                        sizeof(menu_message));
     memset(&profile_editor, 0, sizeof(profile_editor));
+    memset(&overlay_cache, 0, sizeof(overlay_cache));
+    g_video_profile_index = default_video_profile_index();
     select_video_mode();
+    pointer_x = g_fb_width / 2;
+    pointer_y = g_fb_height / 2;
     debug_flags = 0;
 
     memset(&net_params, 0, sizeof(net_params));
@@ -4312,25 +4439,14 @@ int main(void)
         return 1;
     }
 
-    SDL_Window *window = SDL_CreateWindow("xbrdp client",
-                                          SDL_WINDOWPOS_UNDEFINED,
-                                          SDL_WINDOWPOS_UNDEFINED,
-                                          g_display_width,
-                                          g_display_height,
-                                          SDL_WINDOW_SHOWN);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, -1, 0) : NULL;
-    SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer,
-                                                        SDL_PIXELFORMAT_ARGB8888,
-                                                        SDL_TEXTUREACCESS_STREAMING,
-                                                        XBRDP_FB_WIDTH,
-                                                        XBRDP_FB_HEIGHT)
-                                    : NULL;
-    if (!texture) {
-        debugPrint("SDL texture failed: %s\n", SDL_GetError());
+    SDL_Window *window = NULL;
+    SDL_Renderer *renderer = NULL;
+    SDL_Texture *texture = NULL;
+    if (!recreate_video_resources(&window, &renderer, &texture, &overlay_cache)) {
+        debugPrint("SDL video setup failed: %s\n", SDL_GetError());
         Sleep(5000);
         return 1;
     }
-    overlay_cache_init(&overlay_cache, renderer);
     perf_stats_init(&perf_stats, SDL_GetTicks());
     last_refresh_tick = SDL_GetTicks();
     unsigned int frame = 0;
@@ -4355,6 +4471,7 @@ int main(void)
         bool connect_requested = false;
         bool save_requested = false;
         bool reload_requested = false;
+        bool video_requested = false;
         bool edit_requested = false;
         bool new_requested = false;
         bool delete_requested = false;
@@ -4374,19 +4491,24 @@ int main(void)
             if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) &&
                 is_local_key(e.key.keysym.scancode)) {
                 if (e.type == SDL_KEYDOWN && e.key.repeat == 0) {
-                    bool render_fast_before = g_direct_remote_fast_copy;
-                    handle_local_keydown(e.key.keysym.scancode,
-                                         &overlay_mode,
-                                         &usb_input,
-                                         tick);
-                    if (g_direct_remote_fast_copy != render_fast_before) {
-                        snprintf(menu_message,
-                                 sizeof(menu_message),
-                                 "Render copy mode: %s",
-                                 render_copy_mode_name());
+                    if (e.key.keysym.scancode == SDL_SCANCODE_F7) {
+                        video_requested = true;
+                    } else {
+                        bool render_fast_before = g_direct_remote_fast_copy;
+                        handle_local_keydown(e.key.keysym.scancode,
+                                             &overlay_mode,
+                                             &usb_input,
+                                             tick);
+                        if (g_direct_remote_fast_copy != render_fast_before) {
+                            snprintf(menu_message,
+                                     sizeof(menu_message),
+                                     "Render copy mode: %s",
+                                     render_copy_mode_name());
+                            last_planning_tick = 0;
+                            last_direct_overlay_tick = 0;
+                            overlay_cache.valid = false;
+                        }
                         last_planning_tick = 0;
-                        last_direct_overlay_tick = 0;
-                        overlay_cache.valid = false;
                     }
                 }
                 continue;
@@ -4408,6 +4530,7 @@ int main(void)
                                       &menu_move_delta,
                                       &save_requested,
                                       &reload_requested,
+                                      &video_requested,
                                       &edit_requested,
                                       &new_requested,
                                       &delete_requested,
@@ -4459,7 +4582,14 @@ int main(void)
             continue;
         }
         controller_speed_before = XbRdpUsbInput_ControllerSpeedPercent(&usb_input);
-        XbRdpUsbInput_Poll(&usb_input, session, &tls_mcs, &pointer_x, &pointer_y, frame);
+        XbRdpUsbInput_Poll(&usb_input,
+                           session,
+                           &tls_mcs,
+                           &pointer_x,
+                           &pointer_y,
+                           g_fb_width,
+                           g_fb_height,
+                           frame);
         if (app_state != XBRDP_APP_SESSION &&
             XbRdpUsbInput_ControllerSpeedPercent(&usb_input) != controller_speed_before) {
             snprintf(menu_message,
@@ -4500,6 +4630,9 @@ int main(void)
             last_planning_tick = 0;
             last_direct_overlay_tick = 0;
             overlay_cache.valid = false;
+        }
+        if (XbRdpUsbInput_TakeVideoToggle(&usb_input)) {
+            video_requested = true;
         }
         {
             bool usb_accept = XbRdpUsbInput_TakeMenuAccept(&usb_input);
@@ -4656,6 +4789,48 @@ int main(void)
                     }
                 }
             }
+        }
+
+        if (video_requested) {
+            if (app_state == XBRDP_APP_PROFILE_MENU ||
+                app_state == XBRDP_APP_DISCONNECTED ||
+                app_state == XBRDP_APP_HELP) {
+                cycle_video_profile();
+                if (recreate_video_resources(&window, &renderer, &texture, &overlay_cache)) {
+                    pointer_x = g_fb_width / 2;
+                    pointer_y = g_fb_height / 2;
+                    reset_remote_framebuffers(&framebuffer_has_remote, &framebuffer_dirty);
+                    reset_render_tracking(&last_render_pointer_x,
+                                          &last_render_pointer_y,
+                                          &last_render_pointer_update_count,
+                                          &last_render_overlay_mode,
+                                          &last_direct_overlay_tick,
+                                          &direct_cursor,
+                                          &overlay_cache);
+                    snprintf(menu_message,
+                             sizeof(menu_message),
+                             "Video mode: %s %dx%d",
+                             video_profile_name(),
+                             g_fb_width,
+                             g_fb_height);
+                } else {
+                    snprintf(menu_message,
+                             sizeof(menu_message),
+                             "Video mode failed: %s",
+                             SDL_GetError());
+                }
+            } else if (app_state == XBRDP_APP_SESSION ||
+                       app_state == XBRDP_APP_CONNECTING) {
+                snprintf(menu_message,
+                         sizeof(menu_message),
+                         "Video mode changes before connecting");
+            } else {
+                snprintf(menu_message,
+                         sizeof(menu_message),
+                         "Finish editing before changing video mode");
+            }
+            last_planning_tick = 0;
+            continue;
         }
 
         if (app_state == XBRDP_APP_PROFILE_MENU && menu_move_delta != 0) {
@@ -4914,8 +5089,8 @@ int main(void)
                                     probe.status != last_planning_status;
             if (planning_refresh) {
                 fill_planning_texture(texture,
-                                      XBRDP_FB_WIDTH,
-                                      XBRDP_FB_HEIGHT,
+                                      g_fb_width,
+                                      g_fb_height,
                                       frame,
                                       probe.status,
                                       app_state,

@@ -99,7 +99,9 @@ export PATH="$NXDK_DIR/bin:$PATH"
 make
 ```
 
-Profile targets build named ISOs and named XBEs:
+Profile targets build named ISOs and named XBEs. These targets now set only the
+startup/default video profile; the pre-connection menu can switch modes at
+runtime before connecting:
 
 ```sh
 make iso-480p   # 640x480 display and RDP desktop
@@ -118,17 +120,19 @@ the profile targets also copy named executables:
 - `bin/xbrdp_client_720p.xbe`
 - `bin/xbrdp_client_1080i.xbe`
 
-The pre-connection menu shows the build profile and git revision in the header,
-which makes hardware screenshots easier to match to the exact binary under test.
+The pre-connection menu shows the git revision in the header, which makes
+hardware screenshots easier to match to the exact binary under test.
 
 Generated XBEs, ISOs, object files, dependency files, emulator screenshots, and
 local configuration are ignored by Git.
 
 ## Video Profiles
 
-The default profile is `480p` and is the safest build for broad testing. Higher
-resolution profiles are useful on component or HDMI-adapter setups when the Xbox
-dashboard video flags allow those modes.
+The default profile is `480p` and is the safest mode for broad testing. Press
+`F7` in the pre-connection menu to cycle the runtime video profile:
+`480p -> 480w -> 540p -> 720p -> 1080i`. Higher resolution profiles are useful
+on component or HDMI-adapter setups when the Xbox dashboard video flags allow
+those modes.
 
 - `480p`: 640x480 local video and 640x480 RDP desktop. This is the best overall
   performance profile and the recommended first test.
@@ -149,16 +153,17 @@ VID 720p L1280x720 Q1280x720 R1280x720 direct AV111
 ```
 
 - `L`: the local Xbox video mode that was actually selected
-- `Q`: the requested local video mode for the selected XBE
+- `Q`: the requested local video mode for the selected runtime profile
 - `R`: the RDP desktop size requested from the server
 - `direct`: direct framebuffer presentation is active; `sdl-scale` means the
   desktop is intentionally scaled; `sdl-fallback` means the requested mode was
   not accepted and the app fell back to SDL rendering
 - `AV111`: dashboard video flags for 480p, 720p, and 1080i, in that order
 
-Composite cables may still boot high-resolution XBEs, but the console or adapter
-can downscale the output. Use the 480p or 480w builds for composite/downscaled
-testing unless you specifically want to validate high-resolution behavior.
+Composite cables may still accept high-resolution runtime profiles, but the
+console or adapter can downscale the output. Use the 480p or 480w modes for
+composite/downscaled testing unless you specifically want to validate
+high-resolution behavior.
 
 ## Controls
 
@@ -173,6 +178,7 @@ Pre-connection menu:
 - `F3` or controller Start+X: create a new profile
 - `Delete` or controller Black: delete the selected profile
 - Controller Y: cycle controller pointer speed
+- `F7`: cycle runtime video profile before connecting
 - `F8`: toggle direct render copy mode between crisp and fast
 - `F5`: save the current loaded profile list to `E:\xbrdp_profiles.ini`
 - `F6`: reload profiles from disk
@@ -197,6 +203,7 @@ Keyboard:
   scancodes, including modifiers, arrows, navigation keys, function keys,
   Windows keys, and the menu/application key.
 - `F12`: cycle diagnostic overlay mode
+- `F7`: reserved by the client; video mode changes happen before connecting
 - `F8`: toggle direct render copy mode between crisp and fast
 - `F9`: decrease USB mouse speed
 - `F10`: increase USB mouse speed

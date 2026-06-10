@@ -54,6 +54,9 @@ struct XbRdpSession {
     uint32_t *framebuffer;
     int framebuffer_width;
     int framebuffer_height;
+    int desktop_width;
+    int desktop_height;
+    int desktop_depth;
     XbRdpTlsContext *tls;
 };
 
@@ -823,6 +826,9 @@ XbRdpTlsStatus XbRdp_SessionOpen(const char *host,
                                  const char *domain,
                                  const char *username,
                                  const char *password,
+                                 int desktop_width,
+                                 int desktop_height,
+                                 int desktop_depth,
                                  int connect_timeout_ms,
                                  int io_timeout_ms,
                                  XbRdpSession **session,
@@ -846,6 +852,16 @@ XbRdpTlsStatus XbRdp_SessionOpen(const char *host,
     XbRdpPointerImage *active_pointer = result != NULL ? result->active_pointer : NULL;
     XbRdpPointerImage *pointer_cache = result != NULL ? result->pointer_cache : NULL;
     int pointer_cache_count = result != NULL ? result->pointer_cache_count : 0;
+
+    if (desktop_width <= 0) {
+        desktop_width = XBRDP_MCS_DEFAULT_WIDTH;
+    }
+    if (desktop_height <= 0) {
+        desktop_height = XBRDP_MCS_DEFAULT_HEIGHT;
+    }
+    if (desktop_depth <= 0) {
+        desktop_depth = XBRDP_MCS_DEFAULT_DEPTH;
+    }
 
     if (session != NULL) {
         *session = NULL;
@@ -886,9 +902,9 @@ XbRdpTlsStatus XbRdp_SessionOpen(const char *host,
 
     request_len = XbRdp_BuildMcsConnectInitial(request,
                                                sizeof(request),
-                                              XBRDP_DESKTOP_WIDTH,
-                                              XBRDP_DESKTOP_HEIGHT,
-                                              XBRDP_DESKTOP_DEPTH,
+                                               desktop_width,
+                                               desktop_height,
+                                               desktop_depth,
                                                XBRDP_PROTOCOL_SSL,
                                                "XBOXRDP");
     if (result != NULL) {
@@ -1084,9 +1100,9 @@ XbRdpTlsStatus XbRdp_SessionOpen(const char *host,
                                               result->attach.user_channel_id,
                                               result->mcs.io_channel_id,
                                               share_id,
-                                             XBRDP_DESKTOP_WIDTH,
-                                             XBRDP_DESKTOP_HEIGHT,
-                                             XBRDP_DESKTOP_DEPTH);
+                                              desktop_width,
+                                              desktop_height,
+                                              desktop_depth);
     if (result != NULL) {
         result->confirm_active_len = request_len;
     }
@@ -1207,6 +1223,9 @@ XbRdpTlsStatus XbRdp_SessionOpen(const char *host,
     new_session->initiator = result->attach.user_channel_id;
     new_session->io_channel = result->mcs.io_channel_id;
     new_session->share_id = share_id;
+    new_session->desktop_width = desktop_width;
+    new_session->desktop_height = desktop_height;
+    new_session->desktop_depth = desktop_depth;
     new_session->tls = tls;
     fd = -1;
     tls = NULL;
@@ -1288,8 +1307,8 @@ XbRdpTlsStatus XbRdp_SessionRequestRefresh(XbRdpSession *session,
                                                    session->initiator,
                                                    session->io_channel,
                                                    session->share_id,
-                                                  XBRDP_DESKTOP_WIDTH,
-                                                  XBRDP_DESKTOP_HEIGHT);
+                                                   session->desktop_width,
+                                                   session->desktop_height);
     if (request_len <= 0) {
         if (result != NULL) {
             result->status = XBRDP_TLS_ACTIVATION_FAILED;
@@ -1309,8 +1328,8 @@ XbRdpTlsStatus XbRdp_SessionRequestRefresh(XbRdpSession *session,
                                             session->initiator,
                                             session->io_channel,
                                             session->share_id,
-                                           XBRDP_DESKTOP_WIDTH,
-                                           XBRDP_DESKTOP_HEIGHT);
+                                            session->desktop_width,
+                                            session->desktop_height);
     if (request_len <= 0) {
         if (result != NULL) {
             result->status = XBRDP_TLS_ACTIVATION_FAILED;
@@ -1532,6 +1551,9 @@ XbRdpTlsStatus XbRdp_TlsMcsProbe(const char *host,
                                               domain,
                                               username,
                                               password,
+                                              XBRDP_MCS_DEFAULT_WIDTH,
+                                              XBRDP_MCS_DEFAULT_HEIGHT,
+                                              XBRDP_MCS_DEFAULT_DEPTH,
                                               connect_timeout_ms,
                                               io_timeout_ms,
                                               &session,
