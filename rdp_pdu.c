@@ -190,6 +190,8 @@ static void blit_rgb565_bytes_to_framebuffer(const uint8_t *src,
                                              uint32_t *framebuffer,
                                              int framebuffer_width,
                                              int framebuffer_height);
+static void blit_rgb565_words_row(uint32_t *dst, const uint16_t *src, int count);
+static void blit_rgb565_bytes_row(uint32_t *dst, const uint8_t *src, int count);
 static void record_bitmap_dirty_rect(XbRdpServerPduInfo *info,
                                      int dst_left,
                                      int dst_top,
@@ -251,6 +253,44 @@ static void rgb565_to_argb_lut_init(void)
         rgb565_to_argb_lut[i] = rgb565_to_argb_expand((uint16_t)i);
     }
     rgb565_to_argb_lut_ready = true;
+}
+
+static void blit_rgb565_words_row(uint32_t *dst, const uint16_t *src, int count)
+{
+    int x = 0;
+
+    for (; x + 7 < count; x += 8) {
+        dst[x + 0] = rgb565_to_argb_lut[src[x + 0]];
+        dst[x + 1] = rgb565_to_argb_lut[src[x + 1]];
+        dst[x + 2] = rgb565_to_argb_lut[src[x + 2]];
+        dst[x + 3] = rgb565_to_argb_lut[src[x + 3]];
+        dst[x + 4] = rgb565_to_argb_lut[src[x + 4]];
+        dst[x + 5] = rgb565_to_argb_lut[src[x + 5]];
+        dst[x + 6] = rgb565_to_argb_lut[src[x + 6]];
+        dst[x + 7] = rgb565_to_argb_lut[src[x + 7]];
+    }
+    for (; x < count; ++x) {
+        dst[x] = rgb565_to_argb_lut[src[x]];
+    }
+}
+
+static void blit_rgb565_bytes_row(uint32_t *dst, const uint8_t *src, int count)
+{
+    int x = 0;
+
+    for (; x + 7 < count; x += 8) {
+        dst[x + 0] = rgb565_to_argb_lut[read_u16_le(src + (x + 0) * 2)];
+        dst[x + 1] = rgb565_to_argb_lut[read_u16_le(src + (x + 1) * 2)];
+        dst[x + 2] = rgb565_to_argb_lut[read_u16_le(src + (x + 2) * 2)];
+        dst[x + 3] = rgb565_to_argb_lut[read_u16_le(src + (x + 3) * 2)];
+        dst[x + 4] = rgb565_to_argb_lut[read_u16_le(src + (x + 4) * 2)];
+        dst[x + 5] = rgb565_to_argb_lut[read_u16_le(src + (x + 5) * 2)];
+        dst[x + 6] = rgb565_to_argb_lut[read_u16_le(src + (x + 6) * 2)];
+        dst[x + 7] = rgb565_to_argb_lut[read_u16_le(src + (x + 7) * 2)];
+    }
+    for (; x < count; ++x) {
+        dst[x] = rgb565_to_argb_lut[read_u16_le(src + x * 2)];
+    }
 }
 
 static void bw_init(ByteWriter *w, uint8_t *data, int capacity)
@@ -1625,9 +1665,7 @@ static void blit_rgb565_words_to_framebuffer(const uint16_t *src,
         uint32_t *dst = framebuffer + dst_y * framebuffer_width + x0;
         int count = x1 - x0;
 
-        for (int x = 0; x < count; ++x) {
-            dst[x] = rgb565_to_argb_lut[src_row[x]];
-        }
+        blit_rgb565_words_row(dst, src_row, count);
     }
 }
 
@@ -1683,9 +1721,7 @@ static void blit_rgb565_bytes_to_framebuffer(const uint8_t *src,
         uint32_t *dst = framebuffer + dst_y * framebuffer_width + x0;
         int count = x1 - x0;
 
-        for (int x = 0; x < count; ++x) {
-            dst[x] = rgb565_to_argb_lut[read_u16_le(src_row + x * 2)];
-        }
+        blit_rgb565_bytes_row(dst, src_row, count);
     }
 }
 
