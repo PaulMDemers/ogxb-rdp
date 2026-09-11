@@ -289,5 +289,5 @@ motion-heavy scheduling, and RDP performance hints.
 
 ## License
 
-No project license has been selected yet. BearSSL retains its original license
-under `third_party/bearssl-0.6/LICENSE.txt`.
+The original project code is released under the MIT License. See [`LICENSE`](LICENSE).
+BearSSL retains its original license under `third_party/bearssl-0.6/LICENSE.txt`.
